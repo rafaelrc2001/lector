@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clonador NDEF</title>
+<style>
+  body{font-family:system-ui;background:#111;color:#eee;padding:20px;max-width:500px;margin:auto}
+  button{width:100%;padding:16px;font-size:18px;margin:8px 0;border:0;border-radius:12px;color:#fff}
+  #leer{background:#2563eb}#escribir{background:#16a34a}#verificar{background:#7c3aed}
+  pre{background:#1e1e1e;padding:12px;border-radius:8px;white-space:pre-wrap;word-break:break-all;font-size:13px}
+  .status{background:#222;padding:12px;border-radius:8px;margin:12px 0}
+  small{color:#888}
+</style>
+</head>
+<body>
+<h2>Clonador de datos NDEF</h2>
+<small>Clona los datos NDEF de una tarjeta a otra. NO cambia el UID. Solo Chrome en Android con HTTPS.</small>
+<div class="status" id="status">Listo. Empieza leyendo el ORIGEN.</div>
+
+<button id="leer" onclick="leerOrigen()">1&#65039;&#8419; Leer ORIGEN (tarjeta registrada)</button>
+<button id="escribir" onclick="escribirDestino()">2&#65039;&#8419; Escribir en DESTINO (tarjeta nueva)</button>
+<button id="verificar" onclick="verificar()">3&#65039;&#8419; Verificar</button>
+
+<h3>Registros capturados:</h3>
+<pre id="log">&mdash;</pre>
+
+<script>
+let guardados = null;
+const st = (t)=>document.getElementById('status').textContent = t;
+const log = (t)=>document.getElementById('log').textContent = t;
+
+function bytes(record){
+  if(!record.data) return null;
+  const d = record.data;
+  return new Uint8Array(d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength));
+}
+
+async function leerOrigen(){
+  if(!('NDEFReader' in window)){ st('No soporta WebNFC. Usa Chrome en Android.'); return; }
+  try{
+    const r = new NDEFReader();
+    await r.scan();
+    st('Acerca la tarjeta ORIGEN...');
+    r.onreading = (e)=>{
+      guardados = e.message.records.map(rec=>({
+        recordType: rec.recordType,
+        mediaType: rec.mediaType,
+        id: rec.id,
+        encoding: rec.encoding,
+        lang: rec.lang,
+        raw: bytes(rec)
+      }));
+      st('Origen leido. UID: ' + e.serialNumber + ' - ' + guardados.length + ' registro(s). Ya puedes escribir el destino.');
+      log(guardados.map((g,i)=>'#'+i+' tipo='+g.recordType+' lang='+(g.lang||'-')+' bytes='+(g.raw?g.raw.length:0)+'\n   data='+(g.raw?new TextDecoder().decode(g.raw):'(vacio)')).join('\n\n'));
+    };
+  }catch(err){ st('Error: '+err); }
+}
+
+function writable(g){
+  switch(g.recordType){
+    case 'text':         return {recordType:'text', data:new TextDecoder(g.encoding||'utf-8').decode(g.raw), lang:g.lang||'es', encoding:'utf-8'};
+    case 'url':
+    case 'absolute-url': return {recordType:g.recordType, data:new TextDecoder().decode(g.raw)};
+    case 'mime':         return {recordType:'mime', mediaType:g.mediaType, data:g.raw};
+    case 'empty':        return {recordType:'empty'};
+    case 'unknown':      return {recordType:'unknown', data:g.raw};
+    default:             return {recordType:g.recordType, data:g.raw, mediaType:g.mediaType, id:g.id}; // externos
+  }
+}
+
+async function escribirDestino(){
+  if(!guardados){ st('Primero lee el ORIGEN.'); return; }
+  try{
+    const r = new NDEFReader();
+    const records = guardados.map(writable);
+    st('Acerca la tarjeta DESTINO (la nueva)...');
+    await r.write({records});
+    st('Escrito! Ahora verifica y prueba en el checador.');
+  }catch(err){ st('Error al escribir: '+err); }
+}
+
+async function verificar(){
+  try{
+    const r = new NDEFReader();
+    await r.scan();
+    st('Acerca cualquier tarjeta para verificar...');
+    r.onreading=(e)=>{
+      st('UID: ' + e.serialNumber + ' - ' + e.message.records.length + ' registro(s)');
+      log(Array.from(e.message.records).map((rec,i)=>'#'+i+' tipo='+rec.recordType+'\n   data='+(rec.data?new TextDecoder().decode(rec.data):'(vacio)')).join('\n\n'));
+    };
+  }catch(err){ st('Error: '+err); }
+}
+</script>
+</body>
+</html>

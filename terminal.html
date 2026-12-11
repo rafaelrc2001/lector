@@ -28,7 +28,7 @@
 </header>
 
 <div id="pantalla">
-  <div id="icono">📶</div>
+  <div id="icono" class="txt">NFC</div>
   <div id="titulo">Terminal apagada</div>
   <div id="detalle">Presiona “Iniciar terminal”.</div>
 </div>
@@ -54,7 +54,7 @@ function mostrar(clase, icono, titulo, detalle) {
   $('titulo').textContent = titulo;
   $('detalle').innerHTML = detalle;
   clearTimeout(timerReset);
-  if (clase) timerReset = setTimeout(() => mostrar('', '📶', 'Lista', 'Acerca una tarjeta para cobrar.'), 4000);
+  if (clase) timerReset = setTimeout(() => mostrar('', 'NFC', 'Lista', 'Acerca una tarjeta para cobrar.'), 4000);
 }
 
 function pintarMovs() {
@@ -74,18 +74,18 @@ function procesar(uid) {
   const r = cobrar(uid);
   if (r.ok) {
     navigator.vibrate?.(150);
-    mostrar('ok', '✅', `Cobro de ${pesos(COBRO)}`, `${escapar(r.tarjeta.nombre)}<br>Saldo restante: <b>${pesos(r.tarjeta.saldo)}</b>`);
+    mostrar('ok', '✓', `Cobro de ${pesos(COBRO)}`, `${escapar(r.tarjeta.nombre)}<br>Saldo restante: <b>${pesos(r.tarjeta.saldo)}</b>`);
   } else {
     navigator.vibrate?.([100, 80, 100, 80, 100]);
     const extra = r.tarjeta ? `${escapar(r.tarjeta.nombre)}<br>Saldo: <b>${pesos(r.tarjeta.saldo)}</b>` : `<span class="mono">${escapar(uid)}</span><br>Regístrala en “Tarjetas y recargas”.`;
-    mostrar('error', '⛔', r.motivo, extra);
+    mostrar('error', '✕', r.motivo, extra);
   }
   pintarMovs();
 }
 
 $('btnIniciar').onclick = async () => {
   if (!('NDEFReader' in window)) {
-    mostrar('error', '⚠️', 'Sin NFC', 'Este teléfono o navegador no tiene NFC web. Usa “Cobrar con código impreso”.');
+    mostrar('error', '!', 'Sin NFC', 'Este teléfono o navegador no tiene NFC web. Usa “Cobrar con código impreso”.');
     return;
   }
   try {
@@ -93,11 +93,11 @@ $('btnIniciar').onclick = async () => {
     await reader.scan();
     $('btnIniciar').disabled = true;
     $('btnIniciar').textContent = 'Terminal activa';
-    mostrar('', '📶', 'Lista', 'Acerca una tarjeta para cobrar.');
-    reader.onreading = (e) => e.serialNumber ? procesar(normalizarUID(e.serialNumber)) : mostrar('error', '⚠️', 'Sin UID', 'La tarjeta no entregó número de serie.');
-    reader.onreadingerror = () => mostrar('error', '⚠️', 'Lectura fallida', 'Vuelve a acercar la tarjeta.');
+    mostrar('', 'NFC', 'Lista', 'Acerca una tarjeta para cobrar.');
+    reader.onreading = (e) => e.serialNumber ? procesar(normalizarUID(e.serialNumber)) : mostrar('error', '!', 'Sin UID', 'La tarjeta no entregó número de serie.');
+    reader.onreadingerror = () => mostrar('error', '!', 'Lectura fallida', 'Vuelve a acercar la tarjeta.');
   } catch (e) {
-    mostrar('error', '⚠️', 'Error', escapar(e.message));
+    mostrar('error', '!', 'Error', escapar(e.message));
   }
 };
 

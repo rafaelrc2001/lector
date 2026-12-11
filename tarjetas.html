@@ -7,13 +7,21 @@
 <link rel="stylesheet" href="css/estilos.css">
 </head>
 <body>
-<a class="volver" href="index.html">← Menú</a>
-<h1>Tarjetas y recargas</h1>
+<header class="barra">
+  <a class="volver" href="index.html">← Menú</a>
+  <h1>Tarjetas y recargas</h1>
+  <div class="sub">Registra tarjetas y agrega saldo</div>
+</header>
 
 <div class="card">
   <b>Registrar tarjeta</b>
-  <button id="btnEscanear" style="margin-top:10px">📶 Escanear tarjeta</button>
-  <input id="uid" placeholder="UID (se llena al escanear)" class="mono">
+  <div class="lbl" style="margin-top:6px">Usa NFC, la cámara, o ambos (así la tarjeta sirve en cualquier teléfono).</div>
+  <div class="fila" style="margin-top:10px">
+    <button id="btnEscanear">📶 Escanear NFC</button>
+    <button id="btnCodigo" class="sec">📷 Leer código impreso</button>
+  </div>
+  <input id="uid" placeholder="UID NFC (se llena al escanear)" class="mono">
+  <input id="codigo" placeholder="Código impreso (se llena con la cámara)" class="mono" inputmode="numeric">
   <input id="nombre" placeholder="Nombre del titular">
   <button id="btnRegistrar" class="verde">Guardar tarjeta</button>
 </div>
@@ -44,6 +52,7 @@
 </dialog>
 
 <script src="js/datos.js"></script>
+<script src="js/camara.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const st = (t) => $('status').textContent = t;
@@ -55,13 +64,16 @@ function pintar() {
   $('lista').innerHTML = tarjetas.map(t => `
     <div class="card">
       <div class="fila" style="align-items:center">
-        <div><b>${escapar(t.nombre)}</b><div class="lbl mono">${formatoUID(t.uid)}</div></div>
+        <div><b>${escapar(t.nombre)}</b>
+          <div class="lbl mono">${t.uid ? '📶 ' + formatoUID(t.uid) : '📶 sin NFC'}</div>
+          <div class="lbl mono">${t.codigo ? '📷 ' + formatoCodigo(t.codigo) : '📷 sin código'}</div></div>
         <div class="saldo" style="text-align:right;flex:0">${pesos(t.saldo)}</div>
       </div>
-      <div class="fila" style="margin-top:10px">
-        <button class="verde" onclick="abrirRecarga('${t.uid}')">+ Saldo</button>
-        <button class="sec" onclick="abrirHistorial('${t.uid}')">Historial</button>
-        <button class="peligro" onclick="borrar('${t.uid}')">Eliminar</button>
+      <div class="acciones">
+        <button class="verde ancho" onclick="abrirRecarga('${t.id}')">+ Agregar saldo</button>
+        <button class="sec" onclick="abrirHistorial('${t.id}')">Historial</button>
+        <button class="sec" onclick="cambiarCodigo('${t.id}')">Código</button>
+        <button class="peligro" onclick="borrar('${t.id}')">Eliminar</button>
       </div>
     </div>`).join('');
 }
@@ -76,11 +88,31 @@ $('btnEscanear').onclick = async () => {
   } catch (e) { st('Error: ' + e.message); }
 };
 
+$('btnCodigo').onclick = async () => {
+  const codigo = await abrirLectorCodigo({ titulo: 'Código impreso de la tarjeta' });
+  if (!codigo) return;
+  $('codigo').value = formatoCodigo(codigo);
+  const existente = obtenerTarjeta(codigo);
+  st(existente ? `Ese código ya está registrado a nombre de ${existente.nombre}.` : 'Código leído. Escribe el nombre y guarda.');
+  if (!existente) $('nombre').focus();
+};
+
+async function cambiarCodigo(id) {
+  const t = obtenerTarjeta(id);
+  const codigo = await abrirLectorCodigo({ titulo: 'Código de ' + t.nombre });
+  if (!codigo) return;
+  try {
+    asignarCodigo(id, codigo);
+    st(`Código ${formatoCodigo(codigo)} asignado a ${t.nombre}.`);
+    pintar();
+  } catch (e) { st('Error: ' + e.message); }
+}
+
 $('btnRegistrar').onclick = () => {
   try {
-    const t = registrarTarjeta($('uid').value, $('nombre').value.trim());
+    const t = registrarTarjeta($('uid').value, $('nombre').value.trim(), $('codigo').value);
     st(`Tarjeta de ${t.nombre} guardada con saldo ${pesos(0)}.`);
-    $('uid').value = ''; $('nombre').value = '';
+    $('uid').value = ''; $('codigo').value = ''; $('nombre').value = '';
     pintar();
   } catch (e) { st('Error: ' + e.message); }
 };

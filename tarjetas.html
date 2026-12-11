@@ -14,18 +14,30 @@
 </header>
 
 <div class="card">
-  <b>Registrar tarjeta</b>
-  <div class="lbl" style="margin-top:6px">Usa NFC, la cámara, o ambos (así la tarjeta sirve en cualquier teléfono).</div>
+  <b>Recargar tarjeta</b>
+  <div class="lbl" style="margin-top:6px">Identifica la tarjeta con NFC o con la cámara. Si es nueva, se registra sola.</div>
   <div class="fila" style="margin-top:10px">
     <button id="btnEscanear">📶 Escanear NFC</button>
     <button id="btnCodigo" class="sec">📷 Leer código impreso</button>
   </div>
-  <input id="uid" placeholder="UID NFC (se llena al escanear)" class="mono">
-  <input id="codigo" placeholder="Código impreso (se llena con la cámara)" class="mono" autocapitalize="characters" spellcheck="false">
-  <input id="nombre" placeholder="Nombre del titular">
-  <button id="btnRegistrar" class="verde">Guardar tarjeta</button>
+
+  <div id="panelRecarga" hidden style="margin-top:14px;padding-top:14px;border-top:1px solid var(--linea)">
+    <div class="fila" style="align-items:center">
+      <div>
+        <div class="lbl">Número de tarjeta</div>
+        <div class="mono" id="numTarjeta" style="font-size:1.15rem;font-weight:600"></div>
+        <div class="lbl" id="estadoTarjeta"></div>
+      </div>
+      <div class="saldo" id="saldoTarjeta" style="text-align:right;flex:0"></div>
+    </div>
+    <div class="fila" style="margin-top:12px">
+      <button class="verde" data-abono="30">$30</button>
+      <button class="verde" data-abono="50">$50</button>
+      <button class="verde" data-abono="100">$100</button>
+    </div>
+  </div>
 </div>
-<div class="status" id="status">Escanea una tarjeta para registrarla.</div>
+<div class="status" id="status">Escanea una tarjeta o lee su código para recargarla.</div>
 
 <h2>Tarjetas registradas</h2>
 <div id="lista"></div>
@@ -34,9 +46,9 @@
   <h2 style="margin-top:0">Agregar saldo</h2>
   <div id="dlgInfo"></div>
   <div class="fila" style="margin:10px 0">
+    <button class="sec" data-monto="30">$30</button>
     <button class="sec" data-monto="50">$50</button>
     <button class="sec" data-monto="100">$100</button>
-    <button class="sec" data-monto="200">$200</button>
   </div>
   <input id="monto" type="number" min="1" step="1" inputmode="numeric" placeholder="Otro monto">
   <div class="fila" style="margin-top:10px">
@@ -78,24 +90,48 @@ function pintar() {
     </div>`).join('');
 }
 
+// Tarjeta identificada en el panel de arriba: { uid } si fue por NFC, { codigo } si fue por cámara.
+let actual = null;
+
+function mostrarPanel() {
+  const numero = actual.uid || actual.codigo;
+  const t = obtenerTarjeta(numero);
+  $('numTarjeta').textContent = numero;
+  $('estadoTarjeta').textContent = t ? 'Registrada' : 'Nueva: se registrará al abonar';
+  $('saldoTarjeta').textContent = pesos(t ? t.saldo : 0);
+  $('panelRecarga').hidden = false;
+}
+
 $('btnEscanear').onclick = async () => {
   try {
     const uid = await leerUIDUnaVez(st);
-    $('uid').value = formatoUID(uid);
-    const existente = obtenerTarjeta(uid);
-    st(existente ? `Esta tarjeta ya está registrada a nombre de ${existente.nombre}.` : 'Tarjeta leída. Escribe el nombre y guarda.');
-    if (!existente) $('nombre').focus();
+    actual = { uid };
+    mostrarPanel();
+    st('Tarjeta identificada. Elige cuánto abonar.');
   } catch (e) { st('Error: ' + e.message); }
 };
 
 $('btnCodigo').onclick = async () => {
   const codigo = await abrirLectorCodigo({ titulo: 'Código impreso de la tarjeta' });
   if (!codigo) return;
-  $('codigo').value = formatoCodigo(codigo);
-  const existente = obtenerTarjeta(codigo);
-  st(existente ? `Ese código ya está registrado a nombre de ${existente.nombre}.` : 'Código leído. Escribe el nombre y guarda.');
-  if (!existente) $('nombre').focus();
+  actual = { codigo };
+  mostrarPanel();
+  st('Tarjeta identificada. Elige cuánto abonar.');
 };
+
+document.querySelectorAll('[data-abono]').forEach(b => b.onclick = () => {
+  if (!actual) return;
+  const monto = Number(b.dataset.abono);
+  const numero = actual.uid || actual.codigo;
+  try {
+    if (!obtenerTarjeta(numero)) registrarTarjeta(actual.uid || '', 'Tarjeta ' + numero, actual.codigo || '');
+    const t = recargar(numero, monto);
+    navigator.vibrate?.(120);
+    mostrarPanel();
+    st(`✔ Se abonaron ${pesos(monto)} a ${numero}. Saldo: ${pesos(t.saldo)}.`);
+    pintar();
+  } catch (e) { st('Error: ' + e.message); }
+});
 
 async function cambiarCodigo(id) {
   const t = obtenerTarjeta(id);
@@ -107,15 +143,6 @@ async function cambiarCodigo(id) {
     pintar();
   } catch (e) { st('Error: ' + e.message); }
 }
-
-$('btnRegistrar').onclick = () => {
-  try {
-    const t = registrarTarjeta($('uid').value, $('nombre').value.trim(), $('codigo').value);
-    st(`Tarjeta de ${t.nombre} guardada con saldo ${pesos(0)}.`);
-    $('uid').value = ''; $('codigo').value = ''; $('nombre').value = '';
-    pintar();
-  } catch (e) { st('Error: ' + e.message); }
-};
 
 function abrirRecarga(uid) {
   uidRecarga = uid;

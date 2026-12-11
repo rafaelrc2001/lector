@@ -12,15 +12,44 @@ function guardarJSON(k, v) { localStorage.setItem(k, JSON.stringify(v)); }
 function normalizarUID(uid) {
   return String(uid || '').replace(/[^0-9a-f]/gi, '').toUpperCase();
 }
-// Código impreso en la tarjeta (solo dígitos).
+// Código impreso en la tarjeta. En estas tarjetas es el mismo UID del chip en hexadecimal (0-9, A-F),
+// p. ej. 043FCFEA5E1F90, así que una tarjeta registrada por NFC también se encuentra por su código.
 function normalizarCodigo(c) {
-  return String(c || '').replace(/\D/g, '');
+  return String(c || '').replace(/[^0-9a-f]/gi, '').toUpperCase();
 }
 function formatoUID(uid) {
   return normalizarUID(uid).match(/.{1,2}/g)?.join(':') || '';
 }
 function formatoCodigo(c) {
-  return normalizarCodigo(c).match(/.{1,4}/g)?.join(' ') || '';
+  return normalizarCodigo(c);
+}
+
+// Distancia de edición (cuántos caracteres hay que cambiar, quitar o poner).
+function distancia(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++)
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+
+// La tarjeta registrada más parecida a un código mal leído (solo si hay una sola así de cerca).
+// Devuelve { tarjeta, codigo, dist } o null.
+function tarjetaParecida(codigo, maxDist = 3) {
+  codigo = normalizarCodigo(codigo);
+  if (!codigo) return null;
+  const candidatos = [];
+  for (const t of Object.values(obtenerTarjetas())) {
+    for (const c of new Set([t.uid, t.codigo].filter(Boolean))) {
+      const dist = distancia(codigo, c);
+      if (dist <= maxDist) candidatos.push({ tarjeta: t, codigo: c, dist });
+    }
+  }
+  candidatos.sort((a, b) => a.dist - b.dist);
+  if (!candidatos.length) return null;
+  if (candidatos[1] && candidatos[1].dist === candidatos[0].dist && candidatos[1].tarjeta.id !== candidatos[0].tarjeta.id) return null; // empate: no adivinar
+  return candidatos[0];
 }
 function pesos(n) {
   return Number(n).toLocaleString('es-MX', { style: 'currency', currency: 'MXN' });

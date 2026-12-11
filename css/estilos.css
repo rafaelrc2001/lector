@@ -81,10 +81,12 @@ dialog::backdrop { background: rgba(59, 28, 38, .55); }
 .dlg-codigo { max-height: 94vh; overflow-y: auto; }
 .visor { position: relative; border-radius: 10px; overflow: hidden; background: #000; margin: 8px auto; }
 .visor video { display: block; width: 100%; height: auto; }
-/* Debe coincidir con el recorte de _recortarGuia(): x 5–95%, y 38–62% */
-.visor .guia { position: absolute; left: 5%; width: 90%; top: 38%; height: 24%; border: 2px solid var(--oro); border-radius: 8px; box-shadow: 0 0 0 9999px rgba(0, 0, 0, .45); pointer-events: none; }
+/* Debe coincidir con el recorte de _variantesGuia(): x 5–95%, y 42–58% */
+.visor .guia { position: absolute; left: 5%; width: 90%; top: 42%; height: 16%; border: 2px solid var(--oro); border-radius: 8px; box-shadow: 0 0 0 9999px rgba(0, 0, 0, .45); pointer-events: none; }
 .casillas { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; margin: 10px 0; }
-.casillas input { width: 2.1em; padding: 10px 0; margin: 0; text-align: center; font-family: ui-monospace, monospace; font-size: 1.2rem; }
+.casillas input { width: 2.1em; padding: 10px 0; margin: 0; text-align: center; font-family: ui-monospace, monospace; font-size: 1.2rem; text-transform: uppercase; }
+.sugerencia { background: var(--vino-tinte); border: 1px solid var(--oro); border-radius: 10px; padding: 12px 14px; margin: 8px 0; }
+.sugerencia .mono { font-size: 1.1rem; margin: 4px 0 10px; letter-spacing: .05em; }
 .casillas input:focus { outline: 2px solid var(--oro); }
 .casillas input.duda { border-color: var(--oro); background: var(--oro-claro); }
 .dlg-codigo .fila + .fila, .dlg-codigo .casillas + .fila { margin-top: 8px; }

@@ -2,8 +2,9 @@
 // con casillas editables para corregir lo que no se haya leído bien.
 // Uso:  const codigo = await abrirLectorCodigo({ titulo: 'Código de la tarjeta' });  // null si se cancela
 
-const LARGO_CODIGO = 14;      // casillas vacías por defecto (ajústalo a lo que traen tus tarjetas)
+const LARGO_CODIGO = 14;      // caracteres del código impreso (UID de 7 bytes en hexadecimal, p. ej. 043FCFEA5E1F90)
 const CONFIANZA_MINIMA = 75;  // por debajo de esto la casilla se marca en amarillo para revisarla
+const DESENFOQUES = [1.5, 2.5, 3.5]; // px; une los puntos de la letra de matriz. Se prueba cada uno y gana el mejor.
 const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
 
 let _ocrWorker = null;
@@ -27,52 +28,68 @@ async function _obtenerOCR(onEstado) {
   onEstado('Preparando lector de texto…');
   const w = await Tesseract.createWorker('eng');
   await w.setParameters({
-    tessedit_char_whitelist: '0123456789',
+    tessedit_char_whitelist: '0123456789ABCDEF',
     tessedit_pageseg_mode: '7', // una sola línea de texto
   });
   _ocrWorker = w;
   return w;
 }
 
-// Recorta la zona del recuadro guía, la pasa a gris, sube el contraste y la agranda.
-function _recortarGuia(video) {
-  const vw = video.videoWidth, vh = video.videoHeight;
-  // Mismas proporciones que .visor .guia en estilos.css
-  const sx = vw * 0.05, sy = vh * 0.38, sw = vw * 0.90, sh = vh * 0.24;
-  const escala = Math.max(1, 900 / sw);
-  const c = document.createElement('canvas');
-  c.width = Math.round(sw * escala);
-  c.height = Math.round(sh * escala);
-  const ctx = c.getContext('2d', { willReadFrequently: true });
-  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, c.width, c.height);
-
-  const img = ctx.getImageData(0, 0, c.width, c.height);
-  const d = img.data;
-  let min = 255, max = 0, suma = 0;
-  for (let i = 0; i < d.length; i += 4) {
-    const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-    d[i] = g;
-    if (g < min) min = g;
-    if (g > max) max = g;
-    suma += g;
+// Umbral automático (Otsu) para separar texto de fondo.
+function _umbralOtsu(hist, total) {
+  let suma = 0;
+  for (let i = 0; i < 256; i++) suma += i * hist[i];
+  let sumaB = 0, pesoB = 0, mejor = 0, umbral = 128;
+  for (let i = 0; i < 256; i++) {
+    pesoB += hist[i];
+    if (!pesoB) continue;
+    const pesoF = total - pesoB;
+    if (!pesoF) break;
+    sumaB += i * hist[i];
+    const mB = sumaB / pesoB, mF = (suma - sumaB) / pesoF;
+    const v = pesoB * pesoF * (mB - mF) ** 2;
+    if (v > mejor) { mejor = v; umbral = i; }
   }
-  const media = suma / (d.length / 4);
-  const invertir = media < 128; // números claros sobre fondo oscuro → invertir
-  const rango = Math.max(1, max - min);
-  for (let i = 0; i < d.length; i += 4) {
-    let g = ((d[i] - min) / rango) * 255;
-    if (invertir) g = 255 - g;
-    d[i] = d[i + 1] = d[i + 2] = g;
-  }
-  ctx.putImageData(img, 0, 0);
-  return c;
+  return umbral;
 }
 
-// Devuelve [{ c: '7', conf: 93 }, ...] con la línea que tenga más dígitos.
+// Recorta la zona del recuadro guía y devuelve una imagen en blanco y negro por cada desenfoque.
+// El desenfoque une los puntos de la letra de matriz; luego se binariza con texto negro sobre blanco.
+function _variantesGuia(video) {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  // Mismas proporciones que .visor .guia en estilos.css (x 5–95 %, y 42–58 %)
+  const sx = vw * 0.05, sy = vh * 0.42, sw = vw * 0.90, sh = vh * 0.16;
+  const ancho = 900, alto = Math.round(sh * ancho / sw);
+  return DESENFOQUES.map(b => {
+    const c = document.createElement('canvas');
+    c.width = ancho; c.height = alto;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.filter = `grayscale(1) blur(${b}px)`;
+    ctx.drawImage(video, sx, sy, sw, sh, 0, 0, ancho, alto);
+    ctx.filter = 'none';
+    const img = ctx.getImageData(0, 0, ancho, alto), d = img.data, n = d.length / 4;
+    let min = 255, max = 0;
+    for (let i = 0; i < d.length; i += 4) { if (d[i] < min) min = d[i]; if (d[i] > max) max = d[i]; }
+    const rango = Math.max(1, max - min), hist = new Array(256).fill(0);
+    for (let i = 0; i < d.length; i += 4) { d[i] = Math.round((d[i] - min) / rango * 255); hist[d[i]]++; }
+    const u = _umbralOtsu(hist, n);
+    let blancos = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] > u) blancos++;
+    const fondoClaro = blancos > n / 2; // el fondo es lo que más ocupa
+    for (let i = 0; i < d.length; i += 4) {
+      const claro = d[i] > u;
+      d[i] = d[i + 1] = d[i + 2] = (claro === fondoClaro) ? 255 : 0;
+    }
+    ctx.putImageData(img, 0, 0);
+    return c;
+  });
+}
+
+// Devuelve [{ c: '7', conf: 93 }, ...] con la línea que tenga más caracteres válidos.
 function _digitosDeResultado(data) {
   const lineas = (data.lines || []).map(l =>
     (l.words || []).flatMap(w => w.symbols || [])
-      .filter(s => /^\d$/.test(s.text))
+      .filter(s => /^[0-9A-F]$/.test(s.text))
       .map(s => ({ c: s.text, conf: s.confidence })));
   const mejor = lineas.sort((a, b) => b.length - a.length)[0];
   if (mejor?.length) return mejor;
@@ -93,7 +110,8 @@ function _crearDialogo() {
       <button class="sec" data-r="linterna" hidden style="flex:0 0 auto;width:auto">🔦</button>
     </div>
     <div class="status" data-r="estado"></div>
-    <div class="lbl">Revisa cada casilla. Las amarillas son las que no se leyeron con seguridad.</div>
+    <div class="sugerencia" data-r="sugerencia" hidden></div>
+    <div class="lbl">Revisa cada casilla (0–9 y A–F). Las amarillas son las que no se leyeron con seguridad.</div>
     <div class="casillas" data-r="casillas"></div>
     <div class="fila">
       <button class="sec" data-r="menos">− casilla</button>
@@ -120,7 +138,9 @@ function abrirLectorCodigo({ titulo = 'Código de la tarjeta' } = {}) {
   function casillas() { return [...r('casillas').querySelectorAll('input')]; }
   function nuevaCasilla(valor = '', dudosa = false) {
     const i = document.createElement('input');
-    i.inputMode = 'numeric';
+    i.inputMode = 'text';
+    i.autocapitalize = 'characters';
+    i.spellcheck = false;
     i.autocomplete = 'off'; // sin maxLength para poder pegar el código completo; se reparte en 'input'
     i.value = valor;
     if (dudosa) i.classList.add('duda');
@@ -173,9 +193,12 @@ function abrirLectorCodigo({ titulo = 'Código de la tarjeta' } = {}) {
       r('visor').style.width = `min(100%, ${(45 * video.videoWidth / video.videoHeight).toFixed(1)}vh)`;
     };
     track = stream.getVideoTracks()[0];
+    const cap = track.getCapabilities?.() || {};
     try { await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch {}
-    if (track.getCapabilities?.().torch) r('linterna').hidden = false;
-    estado('Pon el número dentro del recuadro, a unos 10–15 cm, y presiona “Leer número”.');
+    // Con zoom se puede tener la tarjeta más lejos, donde la cámara sí enfoca.
+    if (cap.zoom) { try { await track.applyConstraints({ advanced: [{ zoom: Math.min(cap.zoom.max, 2) }] }); } catch {} }
+    if (cap.torch) r('linterna').hidden = false;
+    estado('Aleja la tarjeta hasta que el número se vea NÍTIDO (unos 15–20 cm), ponlo dentro del recuadro y presiona “Leer número”.');
     iniciarBarras();
   }
 
@@ -203,6 +226,19 @@ function abrirLectorCodigo({ titulo = 'Código de la tarjeta' } = {}) {
     }, 400);
   }
 
+  function mostrarSugerencia({ tarjeta, codigo, dist }) {
+    const s = r('sugerencia');
+    s.innerHTML = `<div>${dist ? '¿Es esta tarjeta?' : 'Tarjeta registrada:'} <b>${escapar(tarjeta.nombre)}</b></div>
+      <div class="mono">${escapar(codigo)}</div>
+      <button class="verde" type="button">Sí, usar este código</button>`;
+    s.querySelector('button').onclick = () => {
+      ponerDigitos(codigo.split('').map(c => ({ c, conf: 100 })));
+      s.hidden = true;
+      estado('Código corregido con la tarjeta registrada. Presiona “Usar código”.');
+    };
+    s.hidden = false;
+  }
+
   r('linterna').onclick = async () => {
     linternaOn = !linternaOn;
     try { await track.applyConstraints({ advanced: [{ torch: linternaOn }] }); } catch { linternaOn = false; }
@@ -214,19 +250,32 @@ function abrirLectorCodigo({ titulo = 'Código de la tarjeta' } = {}) {
     if (!video.videoWidth) { estado('La cámara aún no está lista.'); return; }
     ocupado = true;
     r('leer').disabled = true;
+    r('sugerencia').hidden = true;
     try {
-      const imagen = _recortarGuia(video);
+      const imagenes = _variantesGuia(video); // se toma la foto antes de que la tarjeta se mueva
       const ocr = await _obtenerOCR(estado);
       estado('Leyendo número…');
-      const { data } = await ocr.recognize(imagen);
-      const digitos = _digitosDeResultado(data);
+      // Se prueba cada variante y gana la de largo más cercano al esperado y mayor confianza.
+      const lecturas = [];
+      for (const img of imagenes) {
+        const { data } = await ocr.recognize(img);
+        const digitos = _digitosDeResultado(data);
+        const conf = digitos.reduce((s, d) => s + d.conf, 0) / (digitos.length || 1);
+        lecturas.push({ digitos, puntos: -Math.abs(digitos.length - LARGO_CODIGO) * 100 + conf });
+      }
+      lecturas.sort((a, b) => b.puntos - a.puntos);
+      const digitos = lecturas[0].digitos;
       if (!digitos.length) {
-        estado('No se encontraron números. Acerca o aleja un poco la tarjeta, usa la linterna, o escríbelo en las casillas.');
+        estado('No se encontró el número. Aleja un poco la tarjeta hasta que se vea nítida, usa la linterna, o escríbelo en las casillas.');
       } else {
         ponerDigitos(digitos);
         navigator.vibrate?.(120);
         const dudas = digitos.filter(d => d.conf < CONFIANZA_MINIMA).length;
-        estado(`Se leyeron ${digitos.length} dígitos` + (dudas ? `; revisa los ${dudas} en amarillo.` : '. Revisa y presiona “Usar código”.'));
+        const falta = digitos.length !== LARGO_CODIGO ? ` (se esperaban ${LARGO_CODIGO})` : '';
+        estado(`Se leyeron ${digitos.length} caracteres${falta}` + (dudas ? `; revisa los ${dudas} en amarillo.` : '. Revisa y presiona “Usar código”.'));
+        // ¿Se parece a una tarjeta ya registrada? Se busca con todas las lecturas.
+        const parecida = lecturas.map(l => tarjetaParecida(l.digitos.map(d => d.c).join(''))).filter(Boolean).sort((a, b) => a.dist - b.dist)[0];
+        if (parecida) mostrarSugerencia(parecida);
       }
     } catch (e) {
       estado('Error al leer: ' + e.message);

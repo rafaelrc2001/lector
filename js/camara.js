@@ -1,0 +1,265 @@
+// Lector del código impreso en la tarjeta: cámara + OCR (Tesseract.js) + código de barras/QR,
+// con casillas editables para corregir lo que no se haya leído bien.
+// Uso:  const codigo = await abrirLectorCodigo({ titulo: 'Código de la tarjeta' });  // null si se cancela
+
+const LARGO_CODIGO = 14;      // casillas vacías por defecto (ajústalo a lo que traen tus tarjetas)
+const CONFIANZA_MINIMA = 75;  // por debajo de esto la casilla se marca en amarillo para revisarla
+const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+
+let _ocrWorker = null;
+
+function _cargarScript(src) {
+  return new Promise((ok, err) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = ok;
+    s.onerror = () => err(new Error('No se pudo descargar el lector de texto (¿sin internet?)'));
+    document.head.appendChild(s);
+  });
+}
+
+async function _obtenerOCR(onEstado) {
+  if (_ocrWorker) return _ocrWorker;
+  if (!window.Tesseract) {
+    onEstado('Descargando lector de texto (solo la primera vez, unos segundos)…');
+    await _cargarScript(TESSERACT_URL);
+  }
+  onEstado('Preparando lector de texto…');
+  const w = await Tesseract.createWorker('eng');
+  await w.setParameters({
+    tessedit_char_whitelist: '0123456789',
+    tessedit_pageseg_mode: '7', // una sola línea de texto
+  });
+  _ocrWorker = w;
+  return w;
+}
+
+// Recorta la zona del recuadro guía, la pasa a gris, sube el contraste y la agranda.
+function _recortarGuia(video) {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  // Mismas proporciones que .visor .guia en estilos.css
+  const sx = vw * 0.05, sy = vh * 0.38, sw = vw * 0.90, sh = vh * 0.24;
+  const escala = Math.max(1, 900 / sw);
+  const c = document.createElement('canvas');
+  c.width = Math.round(sw * escala);
+  c.height = Math.round(sh * escala);
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, c.width, c.height);
+
+  const img = ctx.getImageData(0, 0, c.width, c.height);
+  const d = img.data;
+  let min = 255, max = 0, suma = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    d[i] = g;
+    if (g < min) min = g;
+    if (g > max) max = g;
+    suma += g;
+  }
+  const media = suma / (d.length / 4);
+  const invertir = media < 128; // números claros sobre fondo oscuro → invertir
+  const rango = Math.max(1, max - min);
+  for (let i = 0; i < d.length; i += 4) {
+    let g = ((d[i] - min) / rango) * 255;
+    if (invertir) g = 255 - g;
+    d[i] = d[i + 1] = d[i + 2] = g;
+  }
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+
+// Devuelve [{ c: '7', conf: 93 }, ...] con la línea que tenga más dígitos.
+function _digitosDeResultado(data) {
+  const lineas = (data.lines || []).map(l =>
+    (l.words || []).flatMap(w => w.symbols || [])
+      .filter(s => /^\d$/.test(s.text))
+      .map(s => ({ c: s.text, conf: s.confidence })));
+  const mejor = lineas.sort((a, b) => b.length - a.length)[0];
+  if (mejor?.length) return mejor;
+  return normalizarCodigo(data.text).split('').map(c => ({ c, conf: data.confidence ?? 0 }));
+}
+
+function _crearDialogo() {
+  const dlg = document.createElement('dialog');
+  dlg.className = 'dlg-codigo';
+  dlg.innerHTML = `
+    <h2 style="margin-top:0" data-r="titulo"></h2>
+    <div class="visor" data-r="visor">
+      <video playsinline muted autoplay data-r="video"></video>
+      <div class="guia"></div>
+    </div>
+    <div class="fila" data-r="controles">
+      <button data-r="leer">📷 Leer número</button>
+      <button class="sec" data-r="linterna" hidden style="flex:0 0 auto;width:auto">🔦</button>
+    </div>
+    <div class="status" data-r="estado"></div>
+    <div class="lbl">Revisa cada casilla. Las amarillas son las que no se leyeron con seguridad.</div>
+    <div class="casillas" data-r="casillas"></div>
+    <div class="fila">
+      <button class="sec" data-r="menos">− casilla</button>
+      <button class="sec" data-r="mas">+ casilla</button>
+      <button class="sec" data-r="borrar">Borrar</button>
+    </div>
+    <div class="fila" style="margin-top:10px">
+      <button class="sec" data-r="cancelar">Cancelar</button>
+      <button class="verde" data-r="usar">Usar código</button>
+    </div>`;
+  document.body.appendChild(dlg);
+  return dlg;
+}
+
+function abrirLectorCodigo({ titulo = 'Código de la tarjeta' } = {}) {
+  const dlg = _crearDialogo();
+  const r = (n) => dlg.querySelector(`[data-r="${n}"]`);
+  const estado = (t) => r('estado').textContent = t;
+  r('titulo').textContent = titulo;
+
+  let stream = null, track = null, timerBarras = null, linternaOn = false, ocupado = false;
+
+  // ---------- Casillas ----------
+  function casillas() { return [...r('casillas').querySelectorAll('input')]; }
+  function nuevaCasilla(valor = '', dudosa = false) {
+    const i = document.createElement('input');
+    i.inputMode = 'numeric';
+    i.autocomplete = 'off'; // sin maxLength para poder pegar el código completo; se reparte en 'input'
+    i.value = valor;
+    if (dudosa) i.classList.add('duda');
+    r('casillas').appendChild(i);
+    return i;
+  }
+  function ponerDigitos(lista) {
+    r('casillas').innerHTML = '';
+    lista.forEach(d => nuevaCasilla(d.c, d.conf < CONFIANZA_MINIMA));
+  }
+  function leerCasillas() { return casillas().map(i => i.value).join(''); }
+
+  r('casillas').addEventListener('input', (e) => {
+    const i = e.target, todas = casillas(), pos = todas.indexOf(i);
+    const digitos = normalizarCodigo(i.value);
+    i.classList.remove('duda');
+    if (digitos.length > 1) { // pegado o autocompletado: repartir en las siguientes
+      let p = pos;
+      for (const d of digitos) { (todas[p] || nuevaCasilla()).value = d; casillas()[p].classList.remove('duda'); p++; }
+      casillas()[Math.min(p, casillas().length - 1)].focus();
+      return;
+    }
+    i.value = digitos;
+    if (digitos && todas[pos + 1]) { todas[pos + 1].focus(); todas[pos + 1].select(); }
+  });
+  r('casillas').addEventListener('keydown', (e) => {
+    const todas = casillas(), pos = todas.indexOf(e.target);
+    if (e.key === 'Backspace' && !e.target.value && pos > 0) { todas[pos - 1].value = ''; todas[pos - 1].focus(); e.preventDefault(); }
+    if (e.key === 'ArrowLeft' && pos > 0) todas[pos - 1].focus();
+    if (e.key === 'ArrowRight' && todas[pos + 1]) todas[pos + 1].focus();
+  });
+  r('casillas').addEventListener('focusin', (e) => e.target.select?.());
+  r('mas').onclick = () => nuevaCasilla().focus();
+  r('menos').onclick = () => { const t = casillas(); if (t.length > 1) t[t.length - 1].remove(); };
+  r('borrar').onclick = () => { ponerDigitos(Array.from({ length: LARGO_CODIGO }, () => ({ c: '', conf: 100 }))); casillas()[0].focus(); };
+
+  ponerDigitos(Array.from({ length: LARGO_CODIGO }, () => ({ c: '', conf: 100 })));
+
+  // ---------- Cámara ----------
+  async function iniciarCamara() {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('Este navegador no permite usar la cámara (se necesita HTTPS).');
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      audio: false,
+    });
+    const video = r('video');
+    video.srcObject = stream;
+    // Que el visor no pase de 45% de la pantalla de alto (sin deformar, para que el recuadro coincida con el recorte).
+    video.onloadedmetadata = () => {
+      r('visor').style.width = `min(100%, ${(45 * video.videoWidth / video.videoHeight).toFixed(1)}vh)`;
+    };
+    track = stream.getVideoTracks()[0];
+    try { await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch {}
+    if (track.getCapabilities?.().torch) r('linterna').hidden = false;
+    estado('Pon el número dentro del recuadro, a unos 10–15 cm, y presiona “Leer número”.');
+    iniciarBarras();
+  }
+
+  // Si la tarjeta trae código de barras o QR, se lee solo (Chrome Android lo soporta sin descargar nada).
+  async function iniciarBarras() {
+    if (!('BarcodeDetector' in window)) return;
+    let detector;
+    try {
+      const formatos = await BarcodeDetector.getSupportedFormats();
+      if (!formatos.length) return;
+      detector = new BarcodeDetector({ formats: formatos });
+    } catch { return; }
+    timerBarras = setInterval(async () => {
+      if (ocupado || r('video').readyState < 2) return;
+      try {
+        const res = await detector.detect(r('video'));
+        const cod = res.map(b => normalizarCodigo(b.rawValue)).find(Boolean);
+        if (cod) {
+          clearInterval(timerBarras);
+          ponerDigitos(cod.split('').map(c => ({ c, conf: 100 })));
+          navigator.vibrate?.(120);
+          estado('Leído del código de barras / QR ✔. Revisa y presiona “Usar código”.');
+        }
+      } catch {}
+    }, 400);
+  }
+
+  r('linterna').onclick = async () => {
+    linternaOn = !linternaOn;
+    try { await track.applyConstraints({ advanced: [{ torch: linternaOn }] }); } catch { linternaOn = false; }
+  };
+
+  r('leer').onclick = async () => {
+    if (ocupado) return;
+    const video = r('video');
+    if (!video.videoWidth) { estado('La cámara aún no está lista.'); return; }
+    ocupado = true;
+    r('leer').disabled = true;
+    try {
+      const imagen = _recortarGuia(video);
+      const ocr = await _obtenerOCR(estado);
+      estado('Leyendo número…');
+      const { data } = await ocr.recognize(imagen);
+      const digitos = _digitosDeResultado(data);
+      if (!digitos.length) {
+        estado('No se encontraron números. Acerca o aleja un poco la tarjeta, usa la linterna, o escríbelo en las casillas.');
+      } else {
+        ponerDigitos(digitos);
+        navigator.vibrate?.(120);
+        const dudas = digitos.filter(d => d.conf < CONFIANZA_MINIMA).length;
+        estado(`Se leyeron ${digitos.length} dígitos` + (dudas ? `; revisa los ${dudas} en amarillo.` : '. Revisa y presiona “Usar código”.'));
+      }
+    } catch (e) {
+      estado('Error al leer: ' + e.message);
+    } finally {
+      ocupado = false;
+      r('leer').disabled = false;
+    }
+  };
+
+  // ---------- Cierre ----------
+  function apagar() {
+    clearInterval(timerBarras);
+    stream?.getTracks().forEach(t => t.stop());
+    dlg.remove();
+  }
+
+  return new Promise((resolve) => {
+    let resultado = null;
+    r('cancelar').onclick = () => dlg.close();
+    r('usar').onclick = () => {
+      const vacias = casillas().filter(i => !i.value);
+      if (vacias.length) { estado('Faltan casillas por llenar (o quita las que sobran con “− casilla”).'); vacias[0].focus(); return; }
+      resultado = leerCasillas();
+      dlg.close();
+    };
+    dlg.addEventListener('close', () => { apagar(); resolve(resultado); });
+    dlg.showModal();
+
+    iniciarCamara().catch((e) => {
+      r('visor').hidden = true;
+      r('controles').hidden = true;
+      estado((e.name === 'NotAllowedError' ? 'No se dio permiso para la cámara.' : 'No se pudo abrir la cámara: ' + e.message) + ' Escribe el código en las casillas.');
+      casillas()[0]?.focus();
+    });
+  });
+}

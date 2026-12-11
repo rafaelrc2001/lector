@@ -6,31 +6,41 @@
 <title>Terminal de cobro</title>
 <link rel="stylesheet" href="css/estilos.css">
 <style>
-  #pantalla { border-radius: 16px; padding: 28px 16px; text-align: center; margin: 12px 0; background: var(--vino); border: 2px solid var(--vino-borde); border-bottom: 10px solid var(--oro); transition: background .2s; }
-  #pantalla.ok { background: #1F5A36; border-color: #5FBF80; }
-  #pantalla.error { background: #8A1C1C; border-color: #E06B5B; }
-  #icono { font-size: 3.5rem; }
-  #titulo { font-size: 1.5rem; font-weight: bold; margin: 8px 0; color: var(--oro-claro); }
-  #detalle { color: var(--crema); }
+  /* Estados: espera = blanco · aprobado = dorado · rechazado = vino */
+  #pantalla { border-radius: 18px; padding: 32px 18px; text-align: center; margin: 0 0 14px; background: var(--blanco); border: 1px solid var(--linea); border-bottom: 6px solid var(--oro); box-shadow: var(--sombra); transition: background .2s, color .2s; }
+  #pantalla.ok { background: var(--oro); border-color: var(--oro); border-bottom-color: var(--vino); color: var(--vino-osc); }
+  #pantalla.error { background: var(--vino); border-color: var(--vino); border-bottom-color: var(--oro); color: var(--crema); }
+  #icono { width: 76px; height: 76px; margin: 0 auto; display: grid; place-items: center; border-radius: 50%; font-size: 2.2rem; font-weight: 700; line-height: 1; background: var(--vino-tinte); color: var(--vino); }
+  #icono.txt { font-size: 1.05rem; letter-spacing: .06em; }
+  #pantalla.ok #icono { background: var(--vino-osc); color: var(--oro-claro); }
+  #pantalla.error #icono { background: var(--crema); color: var(--vino); }
+  #titulo { font-size: 1.5rem; font-weight: 700; margin: 12px 0 6px; color: var(--vino); }
+  #pantalla.ok #titulo { color: var(--vino-osc); }
+  #pantalla.error #titulo { color: var(--crema); }
+  #detalle { color: inherit; opacity: .9; }
 </style>
 </head>
 <body>
-<a class="volver" href="index.html">← Menú</a>
-<h1>Terminal de cobro</h1>
-<div class="lbl">Tarifa por pase: <b id="tarifa"></b></div>
+<header class="barra">
+  <a class="volver" href="index.html">← Menú</a>
+  <h1>Terminal de cobro</h1>
+  <div class="sub">Tarifa por pase: <b id="tarifa"></b></div>
+</header>
 
 <div id="pantalla">
-  <div id="icono">📶</div>
+  <div id="icono" class="txt">NFC</div>
   <div id="titulo">Terminal apagada</div>
   <div id="detalle">Presiona “Iniciar terminal”.</div>
 </div>
 
-<button id="btnIniciar">Iniciar terminal</button>
+<button id="btnIniciar">Iniciar terminal (NFC)</button>
+<button id="btnCodigo" class="sec" style="margin-top:8px">📷 Cobrar con código impreso</button>
 
 <h2>Últimos pases</h2>
 <div id="movs"></div>
 
 <script src="js/datos.js"></script>
+<script src="js/camara.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 $('tarifa').textContent = pesos(COBRO);
@@ -44,7 +54,7 @@ function mostrar(clase, icono, titulo, detalle) {
   $('titulo').textContent = titulo;
   $('detalle').innerHTML = detalle;
   clearTimeout(timerReset);
-  if (clase) timerReset = setTimeout(() => mostrar('', '📶', 'Lista', 'Acerca una tarjeta para cobrar.'), 4000);
+  if (clase) timerReset = setTimeout(() => mostrar('', 'NFC', 'Lista', 'Acerca una tarjeta para cobrar.'), 4000);
 }
 
 function pintarMovs() {
@@ -64,18 +74,18 @@ function procesar(uid) {
   const r = cobrar(uid);
   if (r.ok) {
     navigator.vibrate?.(150);
-    mostrar('ok', '✅', `Cobro de ${pesos(COBRO)}`, `${escapar(r.tarjeta.nombre)}<br>Saldo restante: <b>${pesos(r.tarjeta.saldo)}</b>`);
+    mostrar('ok', '✓', `Cobro de ${pesos(COBRO)}`, `${escapar(r.tarjeta.nombre)}<br>Saldo restante: <b>${pesos(r.tarjeta.saldo)}</b>`);
   } else {
     navigator.vibrate?.([100, 80, 100, 80, 100]);
-    const extra = r.tarjeta ? `${escapar(r.tarjeta.nombre)}<br>Saldo: <b>${pesos(r.tarjeta.saldo)}</b>` : `<span class="mono">${formatoUID(uid)}</span><br>Regístrala en “Tarjetas y recargas”.`;
-    mostrar('error', '⛔', r.motivo, extra);
+    const extra = r.tarjeta ? `${escapar(r.tarjeta.nombre)}<br>Saldo: <b>${pesos(r.tarjeta.saldo)}</b>` : `<span class="mono">${escapar(uid)}</span><br>Regístrala en “Tarjetas y recargas”.`;
+    mostrar('error', '✕', r.motivo, extra);
   }
   pintarMovs();
 }
 
 $('btnIniciar').onclick = async () => {
   if (!('NDEFReader' in window)) {
-    mostrar('error', '⚠️', 'Sin Web NFC', 'Usa Chrome en Android, con HTTPS y el NFC activado.');
+    mostrar('error', '!', 'Sin NFC', 'Este teléfono o navegador no tiene NFC web. Usa “Cobrar con código impreso”.');
     return;
   }
   try {
@@ -83,12 +93,17 @@ $('btnIniciar').onclick = async () => {
     await reader.scan();
     $('btnIniciar').disabled = true;
     $('btnIniciar').textContent = 'Terminal activa';
-    mostrar('', '📶', 'Lista', 'Acerca una tarjeta para cobrar.');
-    reader.onreading = (e) => e.serialNumber ? procesar(normalizarUID(e.serialNumber)) : mostrar('error', '⚠️', 'Sin UID', 'La tarjeta no entregó número de serie.');
-    reader.onreadingerror = () => mostrar('error', '⚠️', 'Lectura fallida', 'Vuelve a acercar la tarjeta.');
+    mostrar('', 'NFC', 'Lista', 'Acerca una tarjeta para cobrar.');
+    reader.onreading = (e) => e.serialNumber ? procesar(normalizarUID(e.serialNumber)) : mostrar('error', '!', 'Sin UID', 'La tarjeta no entregó número de serie.');
+    reader.onreadingerror = () => mostrar('error', '!', 'Lectura fallida', 'Vuelve a acercar la tarjeta.');
   } catch (e) {
-    mostrar('error', '⚠️', 'Error', escapar(e.message));
+    mostrar('error', '!', 'Error', escapar(e.message));
   }
+};
+
+$('btnCodigo').onclick = async () => {
+  const codigo = await abrirLectorCodigo({ titulo: `Cobrar ${pesos(COBRO)} · código de la tarjeta` });
+  if (codigo) procesar(codigo);
 };
 
 pintarMovs();

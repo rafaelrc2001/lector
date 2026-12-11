@@ -6,16 +6,18 @@
 <title>Lector NFC</title>
 <link rel="stylesheet" href="css/estilos.css">
 <style>
-  #estado { margin: 16px 0; padding: 12px; border-radius: 8px; background: var(--vino-card); border-left: 4px solid var(--oro); }
   .val { font-family: ui-monospace, monospace; font-size: 1.15rem; word-break: break-all; }
-  .hl { color: var(--oro-claro); font-weight: bold; }
+  .hl { color: var(--oro-texto); font-weight: bold; }
 </style>
 </head>
 <body>
-<a class="volver" href="index.html">← Menú</a>
-<h1>Lector NFC de tarjeta</h1>
+<header class="barra">
+  <a class="volver" href="index.html">← Menú</a>
+  <h1>Lector NFC</h1>
+  <div class="sub">Muestra el UID y los datos NDEF de una tarjeta</div>
+</header>
 <button id="btn">Empezar a escanear</button>
-<div id="estado">Presiona el botón y acerca la tarjeta a la parte trasera del teléfono.</div>
+<div id="estado" class="status">Presiona el botón y acerca la tarjeta a la parte trasera del teléfono.</div>
 <div id="resultado"></div>
 
 <script>

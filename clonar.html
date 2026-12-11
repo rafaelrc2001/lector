@@ -7,20 +7,19 @@
 <link rel="stylesheet" href="css/estilos.css">
 <style>
   button{margin:8px 0}
-  #escribir{background:var(--oro-claro)}
-  #verificar{background:var(--vino);color:var(--crema);border:1px solid var(--vino-borde)}
-  small{color:var(--tenue)}
 </style>
 </head>
 <body>
-<a class="volver" href="index.html">← Menú</a>
-<h2>Clonador de datos NDEF</h2>
-<small>Clona los datos NDEF de una tarjeta a otra. NO cambia el UID. Solo Chrome en Android con HTTPS.</small>
+<header class="barra">
+  <a class="volver" href="index.html">← Menú</a>
+  <h1>Clonador NDEF</h1>
+  <div class="sub">Copia los datos NDEF de una tarjeta a otra. No cambia el UID.</div>
+</header>
 <div class="status" id="status">Listo. Empieza leyendo el ORIGEN.</div>
 
 <button id="leer" onclick="leerOrigen()">1&#65039;&#8419; Leer ORIGEN (tarjeta registrada)</button>
-<button id="escribir" onclick="escribirDestino()">2&#65039;&#8419; Escribir en DESTINO (tarjeta nueva)</button>
-<button id="verificar" onclick="verificar()">3&#65039;&#8419; Verificar</button>
+<button id="escribir" class="verde" onclick="escribirDestino()">2&#65039;&#8419; Escribir en DESTINO (tarjeta nueva)</button>
+<button id="verificar" class="sec" onclick="verificar()">3&#65039;&#8419; Verificar</button>
 
 <h3>Registros capturados:</h3>
 <pre id="log">&mdash;</pre>

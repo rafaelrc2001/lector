@@ -96,6 +96,26 @@ function _digitosDeResultado(data) {
   return normalizarCodigo(data.text).split('').map(c => ({ c, conf: data.confidence ?? 0 }));
 }
 
+// Junta las lecturas que tienen exactamente LARGO_CODIGO caracteres y vota posición por posición.
+// Donde las lecturas no coinciden (p. ej. una vio 8 y otra B) la casilla queda marcada como dudosa.
+// Devuelve null si ninguna lectura tiene el largo correcto.
+function _votar(listas) {
+  const completas = listas.filter(l => l.length === LARGO_CODIGO);
+  if (!completas.length) return null;
+  return Array.from({ length: LARGO_CODIGO }, (_, i) => {
+    const votos = {};
+    for (const l of completas) {
+      const v = votos[l[i].c] ??= { c: l[i].c, n: 0, conf: 0 };
+      v.n++;
+      v.conf = Math.max(v.conf, l[i].conf);
+    }
+    const ganador = Object.values(votos).sort((a, b) => b.n - a.n || b.conf - a.conf)[0];
+    const unanime = ganador.n === completas.length;
+    // con una sola lectura completa no hay con qué comparar: se usa la confianza del OCR
+    return { c: ganador.c, conf: unanime && completas.length > 1 ? Math.max(ganador.conf, CONFIANZA_MINIMA) : (unanime ? ganador.conf : 0) };
+  });
+}
+
 function _crearDialogo() {
   const dlg = document.createElement('dialog');
   dlg.className = 'dlg-codigo';
@@ -111,7 +131,8 @@ function _crearDialogo() {
     </div>
     <div class="status" data-r="estado"></div>
     <div class="sugerencia" data-r="sugerencia" hidden></div>
-    <div class="lbl">Revisa cada casilla (0–9 y A–F). Las amarillas son las que no se leyeron con seguridad.</div>
+    <div class="lbl">Revisa cada casilla (0–9 y A–F). Las amarillas son las que no se leyeron con seguridad.
+      Si falta un carácter, toca la casilla donde va y presiona “+ casilla”.</div>
     <div class="casillas" data-r="casillas"></div>
     <div class="fila">
       <button class="sec" data-r="menos">− casilla</button>
@@ -172,9 +193,24 @@ function abrirLectorCodigo({ titulo = 'Código de la tarjeta' } = {}) {
     if (e.key === 'ArrowLeft' && pos > 0) todas[pos - 1].focus();
     if (e.key === 'ArrowRight' && todas[pos + 1]) todas[pos + 1].focus();
   });
-  r('casillas').addEventListener('focusin', (e) => e.target.select?.());
-  r('mas').onclick = () => nuevaCasilla().focus();
-  r('menos').onclick = () => { const t = casillas(); if (t.length > 1) t[t.length - 1].remove(); };
+  // "+ casilla" inserta una vacía ANTES de la casilla que se tocó al último (para meter un carácter que se saltó);
+  // "− casilla" quita la que se tocó. Sin casilla tocada, actúan al final.
+  let ultimaTocada = null;
+  r('casillas').addEventListener('focusin', (e) => { ultimaTocada = e.target; e.target.select?.(); });
+  r('mas').onclick = () => {
+    const nueva = nuevaCasilla();
+    if (ultimaTocada?.isConnected) r('casillas').insertBefore(nueva, ultimaTocada);
+    nueva.focus();
+  };
+  r('menos').onclick = () => {
+    const t = casillas();
+    if (t.length <= 1) return;
+    const quitar = ultimaTocada?.isConnected ? ultimaTocada : t[t.length - 1];
+    const sig = quitar.nextElementSibling || quitar.previousElementSibling;
+    quitar.remove();
+    ultimaTocada = null;
+    sig?.focus();
+  };
   r('borrar').onclick = () => { ponerDigitos(Array.from({ length: LARGO_CODIGO }, () => ({ c: '', conf: 100 }))); casillas()[0].focus(); };
 
   ponerDigitos(Array.from({ length: LARGO_CODIGO }, () => ({ c: '', conf: 100 })));
@@ -264,14 +300,16 @@ function abrirLectorCodigo({ titulo = 'Código de la tarjeta' } = {}) {
         lecturas.push({ digitos, puntos: -Math.abs(digitos.length - LARGO_CODIGO) * 100 + conf });
       }
       lecturas.sort((a, b) => b.puntos - a.puntos);
-      const digitos = lecturas[0].digitos;
+      const digitos = _votar(lecturas.map(l => l.digitos)) || lecturas[0].digitos;
       if (!digitos.length) {
         estado('No se encontró el número. Aleja un poco la tarjeta hasta que se vea nítida, usa la linterna, o escríbelo en las casillas.');
       } else {
         ponerDigitos(digitos);
         navigator.vibrate?.(120);
         const dudas = digitos.filter(d => d.conf < CONFIANZA_MINIMA).length;
-        const falta = digitos.length !== LARGO_CODIGO ? ` (se esperaban ${LARGO_CODIGO})` : '';
+        const falta = digitos.length < LARGO_CODIGO
+          ? ` (faltan ${LARGO_CODIGO - digitos.length}: toca la casilla donde falta y presiona “+ casilla”)`
+          : digitos.length > LARGO_CODIGO ? ` (sobran ${digitos.length - LARGO_CODIGO}: toca la que sobra y presiona “− casilla”)` : '';
         estado(`Se leyeron ${digitos.length} caracteres${falta}` + (dudas ? `; revisa los ${dudas} en amarillo.` : '. Revisa y presiona “Usar código”.'));
         // ¿Se parece a una tarjeta ya registrada? Se busca con todas las lecturas.
         const parecida = lecturas.map(l => tarjetaParecida(l.digitos.map(d => d.c).join(''))).filter(Boolean).sort((a, b) => a.dist - b.dist)[0];
@@ -298,6 +336,8 @@ function abrirLectorCodigo({ titulo = 'Código de la tarjeta' } = {}) {
     r('usar').onclick = () => {
       const vacias = casillas().filter(i => !i.value);
       if (vacias.length) { estado('Faltan casillas por llenar (o quita las que sobran con “− casilla”).'); vacias[0].focus(); return; }
+      const n = casillas().length;
+      if (n !== LARGO_CODIGO) { estado(`El código debe tener ${LARGO_CODIGO} caracteres y tiene ${n}. ${n < LARGO_CODIGO ? 'Toca donde falta uno y presiona “+ casilla”.' : 'Toca el que sobra y presiona “− casilla”.'}`); return; }
       resultado = leerCasillas();
       dlg.close();
     };

@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tarjetas y recargas</title>
+<link rel="stylesheet" href="css/estilos.css">
+</head>
+<body>
+<a class="volver" href="index.html">← Menú</a>
+<h1>Tarjetas y recargas</h1>
+
+<div class="card">
+  <b>Registrar tarjeta</b>
+  <button id="btnEscanear" style="margin-top:10px">📶 Escanear tarjeta</button>
+  <input id="uid" placeholder="UID (se llena al escanear)" class="mono">
+  <input id="nombre" placeholder="Nombre del titular">
+  <button id="btnRegistrar" class="verde">Guardar tarjeta</button>
+</div>
+<div class="status" id="status">Escanea una tarjeta para registrarla.</div>
+
+<h2>Tarjetas registradas</h2>
+<div id="lista"></div>
+
+<dialog id="dlgRecarga">
+  <h2 style="margin-top:0">Agregar saldo</h2>
+  <div id="dlgInfo"></div>
+  <div class="fila" style="margin:10px 0">
+    <button class="sec" data-monto="50">$50</button>
+    <button class="sec" data-monto="100">$100</button>
+    <button class="sec" data-monto="200">$200</button>
+  </div>
+  <input id="monto" type="number" min="1" step="1" inputmode="numeric" placeholder="Otro monto">
+  <div class="fila" style="margin-top:10px">
+    <button id="btnCancelar" class="sec">Cancelar</button>
+    <button id="btnConfirmar" class="verde">Recargar</button>
+  </div>
+</dialog>
+
+<dialog id="dlgHistorial">
+  <h2 style="margin-top:0" id="histTitulo">Historial</h2>
+  <div id="histLista"></div>
+  <button class="sec" style="margin-top:12px" onclick="this.closest('dialog').close()">Cerrar</button>
+</dialog>
+
+<script src="js/datos.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const st = (t) => $('status').textContent = t;
+let uidRecarga = null;
+
+function pintar() {
+  const tarjetas = Object.values(obtenerTarjetas());
+  if (!tarjetas.length) { $('lista').innerHTML = '<p class="gris">Aún no hay tarjetas.</p>'; return; }
+  $('lista').innerHTML = tarjetas.map(t => `
+    <div class="card">
+      <div class="fila" style="align-items:center">
+        <div><b>${escapar(t.nombre)}</b><div class="lbl mono">${formatoUID(t.uid)}</div></div>
+        <div class="saldo" style="text-align:right;flex:0">${pesos(t.saldo)}</div>
+      </div>
+      <div class="fila" style="margin-top:10px">
+        <button class="verde" onclick="abrirRecarga('${t.uid}')">+ Saldo</button>
+        <button class="sec" onclick="abrirHistorial('${t.uid}')">Historial</button>
+        <button class="peligro" onclick="borrar('${t.uid}')">Eliminar</button>
+      </div>
+    </div>`).join('');
+}
+
+$('btnEscanear').onclick = async () => {
+  try {
+    const uid = await leerUIDUnaVez(st);
+    $('uid').value = formatoUID(uid);
+    const existente = obtenerTarjeta(uid);
+    st(existente ? `Esta tarjeta ya está registrada a nombre de ${existente.nombre}.` : 'Tarjeta leída. Escribe el nombre y guarda.');
+    if (!existente) $('nombre').focus();
+  } catch (e) { st('Error: ' + e.message); }
+};
+
+$('btnRegistrar').onclick = () => {
+  try {
+    const t = registrarTarjeta($('uid').value, $('nombre').value.trim());
+    st(`Tarjeta de ${t.nombre} guardada con saldo ${pesos(0)}.`);
+    $('uid').value = ''; $('nombre').value = '';
+    pintar();
+  } catch (e) { st('Error: ' + e.message); }
+};
+
+function abrirRecarga(uid) {
+  uidRecarga = uid;
+  const t = obtenerTarjeta(uid);
+  $('dlgInfo').innerHTML = `<b>${escapar(t.nombre)}</b> · saldo actual <span class="pos">${pesos(t.saldo)}</span>`;
+  $('monto').value = '';
+  $('dlgRecarga').showModal();
+}
+document.querySelectorAll('[data-monto]').forEach(b => b.onclick = () => $('monto').value = b.dataset.monto);
+$('btnCancelar').onclick = () => $('dlgRecarga').close();
+$('btnConfirmar').onclick = () => {
+  try {
+    const t = recargar(uidRecarga, $('monto').value);
+    $('dlgRecarga').close();
+    st(`Recarga aplicada. ${t.nombre} ahora tiene ${pesos(t.saldo)}.`);
+    pintar();
+  } catch (e) { alert(e.message); }
+};
+
+function abrirHistorial(uid) {
+  const t = obtenerTarjeta(uid);
+  const movs = obtenerMovimientos(uid);
+  $('histTitulo').textContent = 'Historial · ' + t.nombre;
+  $('histLista').innerHTML = movs.length ? movs.map(m => `
+    <div class="mov">
+      <span>${new Date(m.fecha).toLocaleString('es-MX')}<br><span class="lbl">${m.tipo === 'rechazo' ? 'Rechazo: ' + m.motivo : m.tipo}</span></span>
+      <span class="${m.tipo === 'recarga' ? 'pos' : m.tipo === 'cobro' ? 'neg' : 'gris'}" style="text-align:right">
+        ${m.tipo === 'recarga' ? '+' : m.tipo === 'cobro' ? '−' : ''}${pesos(m.monto)}<br><span class="lbl">saldo ${m.saldo == null ? '—' : pesos(m.saldo)}</span>
+      </span>
+    </div>`).join('') : '<p class="gris">Sin movimientos.</p>';
+  $('dlgHistorial').showModal();
+}
+
+function borrar(uid) {
+  const t = obtenerTarjeta(uid);
+  if (confirm(`¿Eliminar la tarjeta de ${t.nombre} (saldo ${pesos(t.saldo)})?`)) { eliminarTarjeta(uid); pintar(); }
+}
+
+pintar();
+</script>
+</body>
+</html>

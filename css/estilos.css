@@ -1,0 +1,26 @@
+* { box-sizing: border-box; }
+body { font-family: system-ui, sans-serif; background: #111; color: #eee; margin: 0; padding: 20px; max-width: 520px; margin-inline: auto; }
+h1 { font-size: 1.4rem; margin: 8px 0 16px; }
+h2 { font-size: 1.1rem; margin: 24px 0 8px; }
+a { color: #60a5fa; }
+.volver { display: inline-block; margin-bottom: 8px; text-decoration: none; }
+button, .btn { display: block; width: 100%; padding: 14px; font-size: 1.05rem; border: 0; border-radius: 12px; color: #fff; background: #2563eb; text-align: center; text-decoration: none; cursor: pointer; }
+button:disabled { opacity: .5; }
+button.sec { background: #333; }
+button.peligro { background: #b91c1c; }
+button.verde { background: #16a34a; }
+input { width: 100%; padding: 12px; font-size: 1rem; border-radius: 10px; border: 1px solid #444; background: #1e1e1e; color: #eee; margin: 6px 0; }
+.status { background: #222; padding: 12px; border-radius: 8px; margin: 12px 0; }
+.card { background: #1b1b1b; border: 1px solid #333; border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+.fila { display: flex; gap: 8px; }
+.fila > * { flex: 1; }
+.lbl { font-size: .8rem; color: #999; }
+.mono { font-family: ui-monospace, monospace; word-break: break-all; }
+.saldo { font-size: 1.6rem; font-weight: bold; color: #4ade80; }
+.menu a { display: flex; align-items: center; gap: 14px; padding: 18px; margin-bottom: 12px; border-radius: 14px; background: #1b1b1b; border: 1px solid #333; color: #eee; text-decoration: none; }
+.menu .ico { font-size: 2rem; }
+.menu small { display: block; color: #999; }
+.mov { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #2a2a2a; font-size: .9rem; }
+.pos { color: #4ade80; } .neg { color: #f87171; } .gris { color: #999; }
+dialog { background: #1b1b1b; color: #eee; border: 1px solid #444; border-radius: 14px; width: min(92vw, 420px); }
+dialog::backdrop { background: rgba(0,0,0,.6); }

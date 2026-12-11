@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terminal de cobro</title>
+<link rel="stylesheet" href="css/estilos.css">
+<style>
+  #pantalla { border-radius: 16px; padding: 28px 16px; text-align: center; margin: 12px 0; background: #1b1b1b; border: 2px solid #333; transition: background .2s; }
+  #pantalla.ok { background: #14532d; border-color: #22c55e; }
+  #pantalla.error { background: #7f1d1d; border-color: #ef4444; }
+  #icono { font-size: 3.5rem; }
+  #titulo { font-size: 1.5rem; font-weight: bold; margin: 8px 0; }
+  #detalle { color: #ddd; }
+</style>
+</head>
+<body>
+<a class="volver" href="index.html">← Menú</a>
+<h1>Terminal de cobro</h1>
+<div class="lbl">Tarifa por pase: <b id="tarifa"></b></div>
+
+<div id="pantalla">
+  <div id="icono">📶</div>
+  <div id="titulo">Terminal apagada</div>
+  <div id="detalle">Presiona “Iniciar terminal”.</div>
+</div>
+
+<button id="btnIniciar">Iniciar terminal</button>
+
+<h2>Últimos pases</h2>
+<div id="movs"></div>
+
+<script src="js/datos.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+$('tarifa').textContent = pesos(COBRO);
+const ultimoPase = {};          // evita doble cobro si la tarjeta se queda pegada
+const ESPERA_MS = 3000;
+let timerReset;
+
+function mostrar(clase, icono, titulo, detalle) {
+  $('pantalla').className = clase;
+  $('icono').textContent = icono;
+  $('titulo').textContent = titulo;
+  $('detalle').innerHTML = detalle;
+  clearTimeout(timerReset);
+  if (clase) timerReset = setTimeout(() => mostrar('', '📶', 'Lista', 'Acerca una tarjeta para cobrar.'), 4000);
+}
+
+function pintarMovs() {
+  const movs = obtenerMovimientos().filter(m => m.tipo !== 'recarga').slice(0, 15);
+  $('movs').innerHTML = movs.length ? movs.map(m => `
+    <div class="mov">
+      <span>${escapar(m.nombre)}<br><span class="lbl">${new Date(m.fecha).toLocaleTimeString('es-MX')} · ${m.tipo === 'cobro' ? 'Cobro' : 'Rechazado: ' + m.motivo}</span></span>
+      <span class="${m.tipo === 'cobro' ? 'neg' : 'gris'}" style="text-align:right">${m.tipo === 'cobro' ? '−' + pesos(m.monto) : '—'}<br><span class="lbl">saldo ${m.saldo == null ? '—' : pesos(m.saldo)}</span></span>
+    </div>`).join('') : '<p class="gris">Sin pases todavía.</p>';
+}
+
+function procesar(uid) {
+  const ahora = Date.now();
+  if (ultimoPase[uid] && ahora - ultimoPase[uid] < ESPERA_MS) return;
+  ultimoPase[uid] = ahora;
+
+  const r = cobrar(uid);
+  if (r.ok) {
+    navigator.vibrate?.(150);
+    mostrar('ok', '✅', `Cobro de ${pesos(COBRO)}`, `${escapar(r.tarjeta.nombre)}<br>Saldo restante: <b>${pesos(r.tarjeta.saldo)}</b>`);
+  } else {
+    navigator.vibrate?.([100, 80, 100, 80, 100]);
+    const extra = r.tarjeta ? `${escapar(r.tarjeta.nombre)}<br>Saldo: <b>${pesos(r.tarjeta.saldo)}</b>` : `<span class="mono">${formatoUID(uid)}</span><br>Regístrala en “Tarjetas y recargas”.`;
+    mostrar('error', '⛔', r.motivo, extra);
+  }
+  pintarMovs();
+}
+
+$('btnIniciar').onclick = async () => {
+  if (!('NDEFReader' in window)) {
+    mostrar('error', '⚠️', 'Sin Web NFC', 'Usa Chrome en Android, con HTTPS y el NFC activado.');
+    return;
+  }
+  try {
+    const reader = new NDEFReader();
+    await reader.scan();
+    $('btnIniciar').disabled = true;
+    $('btnIniciar').textContent = 'Terminal activa';
+    mostrar('', '📶', 'Lista', 'Acerca una tarjeta para cobrar.');
+    reader.onreading = (e) => e.serialNumber ? procesar(normalizarUID(e.serialNumber)) : mostrar('error', '⚠️', 'Sin UID', 'La tarjeta no entregó número de serie.');
+    reader.onreadingerror = () => mostrar('error', '⚠️', 'Lectura fallida', 'Vuelve a acercar la tarjeta.');
+  } catch (e) {
+    mostrar('error', '⚠️', 'Error', escapar(e.message));
+  }
+};
+
+pintarMovs();
+</script>
+</body>
+</html>

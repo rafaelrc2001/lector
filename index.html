@@ -3,102 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lector NFC</title>
-<style>
-  :root { color-scheme: light dark; }
-  body { font-family: system-ui, sans-serif; margin: 0; padding: 20px; max-width: 600px; margin-inline: auto; }
-  h1 { font-size: 1.4rem; }
-  button { width: 100%; padding: 16px; font-size: 1.1rem; border: 0; border-radius: 12px; background: #1a73e8; color: #fff; }
-  button:disabled { opacity: .5; }
-  #estado { margin: 16px 0; padding: 12px; border-radius: 8px; background: rgba(127,127,127,.15); }
-  .card { border: 1px solid rgba(127,127,127,.4); border-radius: 10px; padding: 12px; margin-bottom: 12px; }
-  .lbl { font-size: .8rem; opacity: .7; }
-  .val { font-family: ui-monospace, monospace; font-size: 1.15rem; word-break: break-all; }
-  .hl { color: #188038; font-weight: bold; }
-  pre { white-space: pre-wrap; word-break: break-all; font-size: .85rem; }
-</style>
+<title>Sistema NFC</title>
+<link rel="stylesheet" href="css/estilos.css">
 </head>
 <body>
-<h1>Lector NFC de tarjeta</h1>
-<button id="btn">Empezar a escanear</button>
-<div id="estado">Presiona el botón y acerca la tarjeta a la parte trasera del teléfono.</div>
-<div id="resultado"></div>
-
-<script>
-const btn = document.getElementById('btn');
-const estado = document.getElementById('estado');
-const resultado = document.getElementById('resultado');
-
-if (!('NDEFReader' in window)) {
-  estado.textContent = 'Este navegador no soporta Web NFC. Usa Chrome en Android, con la página servida por HTTPS (o localhost), y el NFC activado.';
-  btn.disabled = true;
-}
-
-function hexToBytes(hex) {
-  return hex.split(':').filter(Boolean).map(h => parseInt(h, 16));
-}
-function bytesToBigInt(bytes) {
-  return bytes.reduce((acc, b) => (acc << 8n) + BigInt(b), 0n);
-}
-function fila(label, valor, destacar = false) {
-  const digits = String(valor).replace(/\D/g, '').length;
-  return `<div class="card"><div class="lbl">${label}</div>
-    <div class="val ${destacar ? 'hl' : ''}">${valor}</div>
-    <div class="lbl">${String(valor).length} caracteres${digits ? ' / ' + digits + ' dígitos numéricos' : ''}</div></div>`;
-}
-
-btn.addEventListener('click', async () => {
-  try {
-    const reader = new NDEFReader();
-    await reader.scan();
-    btn.disabled = true;
-    estado.textContent = 'Escaneando... acerca la tarjeta.';
-
-    reader.addEventListener('readingerror', () => {
-      estado.textContent = 'Se detectó una tarjeta, pero no se pudo leer (probablemente no es NDEF; p. ej. MIFARE Classic/DESFire/iCLASS).';
-    });
-
-    reader.addEventListener('reading', ({ serialNumber, message }) => {
-      estado.textContent = 'Tarjeta leída ✔';
-      let html = '';
-
-      if (serialNumber) {
-        const bytes = hexToBytes(serialNumber);
-        const hex = bytes.map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
-        const hexRev = [...bytes].reverse().map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
-        const decBE = bytesToBigInt(bytes).toString();
-        const decLE = bytesToBigInt([...bytes].reverse()).toString();
-
-        html += `<h2>UID (número de serie del chip)</h2>`;
-        html += fila('UID hex (tal cual)', serialNumber);
-        html += fila('UID hex sin separadores', hex, hex.length === 14);
-        html += fila('UID hex invertido', hexRev, hexRev.length === 14);
-        html += fila('UID decimal', decBE, decBE.length === 14);
-        html += fila('UID decimal invertido', decLE, decLE.length === 14);
-        html += fila('Decimal con ceros a 14', decBE.padStart(14, '0'));
-      } else {
-        html += `<p>El sistema no entregó un UID.</p>`;
-      }
-
-      html += `<h2>Registros NDEF (${message.records.length})</h2>`;
-      if (!message.records.length) html += `<p>La tarjeta no tiene datos NDEF.</p>`;
-      for (const r of message.records) {
-        let contenido = '';
-        try {
-          const enc = r.encoding || 'utf-8';
-          contenido = new TextDecoder(enc).decode(r.data);
-        } catch { contenido = ''; }
-        const rawHex = r.data ? [...new Uint8Array(r.data.buffer)].map(b => b.toString(16).padStart(2, '0')).join(' ') : '';
-        html += `<div class="card"><div class="lbl">tipo: ${r.recordType} ${r.mediaType ? '· ' + r.mediaType : ''}</div>
-          <div class="val">${contenido.replace(/</g, '&lt;')}</div>
-          <pre>${rawHex}</pre></div>`;
-      }
-      resultado.innerHTML = html;
-    });
-  } catch (err) {
-    estado.textContent = 'Error: ' + err.message;
-  }
-});
-</script>
+<h1>Sistema de cobro NFC</h1>
+<nav class="menu">
+  <a href="terminal.html"><span class="ico">💳</span><div><b>Terminal de cobro</b><small>Cobra $10 cada vez que pasa una tarjeta</small></div></a>
+  <a href="tarjetas.html"><span class="ico">🗂️</span><div><b>Tarjetas y recargas</b><small>Registrar tarjetas y agregar saldo</small></div></a>
+  <a href="lector.html"><span class="ico">🔍</span><div><b>Lector NFC</b><small>Ver UID y datos NDEF de una tarjeta</small></div></a>
+  <a href="clonar.html"><span class="ico">📋</span><div><b>Clonador NDEF</b><small>Copiar datos NDEF a otra tarjeta</small></div></a>
+</nav>
+<p class="lbl">Los datos se guardan en este navegador (simulación). Requiere Chrome en Android con NFC activado.</p>
 </body>
 </html>

@@ -112,7 +112,7 @@ $('btnEscanear').onclick = async () => {
 };
 
 $('btnCodigo').onclick = async () => {
-  const codigo = await abrirLectorCodigo({ titulo: 'Código impreso de la tarjeta' });
+  const codigo = await abrirLectorCodigo({ titulo: 'Código impreso de la tarjeta', confirmarRegistrada: true });
   if (!codigo) return;
   actual = { codigo };
   mostrarPanel();

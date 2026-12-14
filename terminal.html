@@ -102,7 +102,7 @@ $('btnIniciar').onclick = async () => {
 };
 
 $('btnCodigo').onclick = async () => {
-  const codigo = await abrirLectorCodigo({ titulo: `Cobrar ${pesos(COBRO)} · código de la tarjeta` });
+  const codigo = await abrirLectorCodigo({ titulo: `Cobrar ${pesos(COBRO)} · código de la tarjeta`, confirmarRegistrada: true });
   if (codigo) procesar(codigo);
 };
 

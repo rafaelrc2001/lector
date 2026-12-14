@@ -1,9 +1,13 @@
 // Lector del código impreso en la tarjeta: cámara + OCR (Tesseract.js) + código de barras/QR,
 // con casillas editables para corregir lo que no se haya leído bien.
 // Uso:  const codigo = await abrirLectorCodigo({ titulo: 'Código de la tarjeta' });  // null si se cancela
+// Con { confirmarRegistrada: true }, si la lectura queda a 2 caracteres o menos de UNA tarjeta registrada,
+// se usa el código registrado y el diálogo se cierra solo (para cobro y recarga).
 
 const LARGO_CODIGO = 14;      // caracteres del código impreso (UID de 7 bytes en hexadecimal, p. ej. 043FCFEA5E1F90)
 const CONFIANZA_MINIMA = 75;  // por debajo de esto la casilla se marca en amarillo para revisarla
+const PREFIJO_CODIGO = '04';  // fabricante NXP: todas las tarjetas empiezan así. Poner '' si hay tarjetas de otra marca.
+const FOTOS_MIN = 2, FOTOS_MAX = 4; // fotos que se toman por lectura; se para antes si todas coinciden
 const DESENFOQUES = [1.5, 2.5, 3.5]; // px; une los puntos de la letra de matriz. Se prueba cada uno y gana el mejor.
 const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
 
@@ -85,6 +89,83 @@ function _variantesGuia(video) {
   });
 }
 
+// ---------- Detección automática de encuadre ----------
+// Analiza un cuadro pequeño del recuadro guía y dice si la línea de texto está completa y centrada.
+// Devuelve { ok, pista, caja: { l, r, t, b } (0–1) }.
+const ANCHO_ANALISIS = 320;
+function _analizarEncuadre(video, canvas) {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const sx = vw * 0.05, sy = vh * 0.42, sw = vw * 0.90, sh = vh * 0.16;
+  const w = ANCHO_ANALISIS, h = Math.max(8, Math.round(sh * w / sw));
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.filter = 'grayscale(1) blur(1.5px)';
+  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, w, h);
+  ctx.filter = 'none';
+  const d = ctx.getImageData(0, 0, w, h).data, n = w * h;
+  const gris = new Uint8Array(n);
+  let min = 255, max = 0;
+  for (let i = 0; i < n; i++) { const v = d[i * 4]; gris[i] = v; if (v < min) min = v; if (v > max) max = v; }
+  if (max - min < 40) return { ok: false, pista: 'Pon el número dentro del recuadro' };
+  const hist = new Array(256).fill(0);
+  for (let i = 0; i < n; i++) hist[gris[i]]++;
+  const u = _umbralOtsu(hist, n);
+  let claros = 0;
+  for (let i = 0; i < n; i++) if (gris[i] > u) claros++;
+  const fondoClaro = claros > n / 2;
+  const tinta = new Uint8Array(n);
+  let totalTinta = 0;
+  for (let i = 0; i < n; i++) if ((gris[i] > u) !== fondoClaro) { tinta[i] = 1; totalTinta++; }
+  const frac = totalTinta / n;
+  if (frac < 0.01) return { ok: false, pista: 'Pon el número dentro del recuadro' };
+  if (frac > 0.45) return { ok: false, pista: 'Aleja la tarjeta' };
+
+  // Renglones con tinta: se busca la banda (racha de renglones) más alta = la línea de texto.
+  const filas = new Array(h).fill(0);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) filas[y] += tinta[y * w + x];
+  let mejor = null, ini = -1, hueco = 0;
+  for (let y = 0; y <= h; y++) {
+    const conTinta = y < h && filas[y] > w * 0.03;
+    if (conTinta) { if (ini < 0) ini = y; hueco = 0; }
+    else if (ini >= 0 && (++hueco > 2 || y === h)) {
+      const fin = y - hueco;
+      if (!mejor || fin - ini > mejor.b - mejor.t) mejor = { t: ini, b: fin };
+      ini = -1; hueco = 0;
+    }
+  }
+  if (!mejor || mejor.b - mejor.t < h * 0.2) return { ok: false, pista: 'Acerca la tarjeta' };
+  const { t, b } = mejor;
+
+  // Columnas con tinta dentro de la banda; se juntan las que están separadas por menos de una altura de letra.
+  const altoBanda = b - t + 1, cols = new Array(w).fill(0);
+  for (let y = t; y <= b; y++) for (let x = 0; x < w; x++) cols[x] += tinta[y * w + x];
+  const grupos = [];
+  let g = null;
+  for (let x = 0; x < w; x++) {
+    if (cols[x] < 2) continue;
+    if (g && x - g.r <= altoBanda) g.r = x;
+    else grupos.push(g = { l: x, r: x });
+  }
+  const linea = grupos.sort((a, c) => (c.r - c.l) - (a.r - a.l))[0];
+  if (!linea) return { ok: false, pista: 'Pon el número dentro del recuadro' };
+  const { l, r } = linea, ancho = (r - l) / w;
+  const caja = { l: l / w, r: r / w, t: t / h, b: b / h };
+
+  const cortadoIzq = l <= 2, cortadoDer = r >= w - 3, cortadoArr = t <= 0, cortadoAba = b >= h - 1;
+  if ((cortadoIzq && cortadoDer) || (cortadoArr && cortadoAba) || ancho > 0.94) return { ok: false, pista: 'Aleja la tarjeta', caja };
+  if (cortadoIzq) return { ok: false, pista: 'Mueve la tarjeta →', caja };
+  if (cortadoDer) return { ok: false, pista: 'Mueve la tarjeta ←', caja };
+  if (cortadoArr) return { ok: false, pista: 'Mueve la tarjeta ↓', caja };
+  if (cortadoAba) return { ok: false, pista: 'Mueve la tarjeta ↑', caja };
+  if (ancho < 0.35) return { ok: false, pista: 'Acerca la tarjeta', caja };
+  const dx = (l + r) / 2 / w - 0.5, dy = (t + b) / 2 / h - 0.5;
+  if (dx > 0.08) return { ok: false, pista: 'Mueve la tarjeta ←', caja };
+  if (dx < -0.08) return { ok: false, pista: 'Mueve la tarjeta →', caja };
+  if (dy > 0.2) return { ok: false, pista: 'Mueve la tarjeta ↑', caja };
+  if (dy < -0.2) return { ok: false, pista: 'Mueve la tarjeta ↓', caja };
+  return { ok: true, pista: 'Centrado ✔ no la muevas…', caja };
+}
+
 // Devuelve [{ c: '7', conf: 93 }, ...] con la línea que tenga más caracteres válidos.
 function _digitosDeResultado(data) {
   const lineas = (data.lines || []).map(l =>
@@ -96,24 +177,51 @@ function _digitosDeResultado(data) {
   return normalizarCodigo(data.text).split('').map(c => ({ c, conf: data.confidence ?? 0 }));
 }
 
+// Las tarjetas NXP siempre empiezan con el código de fabricante 04: en una lectura completa se fija.
+function _fijarPrefijo(digitos) {
+  if (PREFIJO_CODIGO && digitos.length === LARGO_CODIGO)
+    [...PREFIJO_CODIGO].forEach((c, i) => { digitos[i] = { c, conf: 100 }; });
+  return digitos;
+}
+
 // Junta las lecturas que tienen exactamente LARGO_CODIGO caracteres y vota posición por posición.
-// Donde las lecturas no coinciden (p. ej. una vio 8 y otra B) la casilla queda marcada como dudosa.
-// Devuelve null si ninguna lectura tiene el largo correcto.
-function _votar(listas) {
-  const completas = listas.filter(l => l.length === LARGO_CODIGO);
+// lecturas: [{ digitos, foto }]; cada foto aporta una lectura por desenfoque.
+// - Con 2 fotos o más, un carácter es seguro solo si gana por mayoría Y sale en al menos 2 fotos distintas
+//   (un error por reflejo o desenfoque rara vez se repite en otra foto).
+// - Con una sola foto, se usa el acuerdo entre sus desenfoques (o la confianza del OCR si solo hay una lectura).
+// Donde no hay acuerdo la casilla queda marcada como dudosa. Devuelve null si ninguna lectura tiene el largo correcto.
+function _votar(lecturas) {
+  const completas = lecturas.filter(l => l.digitos.length === LARGO_CODIGO);
   if (!completas.length) return null;
+  const fotos = new Set(completas.map(l => l.foto)).size;
   return Array.from({ length: LARGO_CODIGO }, (_, i) => {
     const votos = {};
-    for (const l of completas) {
-      const v = votos[l[i].c] ??= { c: l[i].c, n: 0, conf: 0 };
+    for (const { digitos, foto } of completas) {
+      const d = digitos[i], v = votos[d.c] ??= { c: d.c, n: 0, conf: 0, fotos: new Set() };
       v.n++;
-      v.conf = Math.max(v.conf, l[i].conf);
+      v.conf = Math.max(v.conf, d.conf);
+      v.fotos.add(foto);
     }
     const ganador = Object.values(votos).sort((a, b) => b.n - a.n || b.conf - a.conf)[0];
-    const unanime = ganador.n === completas.length;
-    // con una sola lectura completa no hay con qué comparar: se usa la confianza del OCR
-    return { c: ganador.c, conf: unanime && completas.length > 1 ? Math.max(ganador.conf, CONFIANZA_MINIMA) : (unanime ? ganador.conf : 0) };
+    let conf;
+    if (fotos >= 2) conf = ganador.n > completas.length / 2 && ganador.fotos.size >= 2 ? Math.max(ganador.conf, CONFIANZA_MINIMA) : 0;
+    else {
+      const unanime = ganador.n === completas.length;
+      conf = unanime && completas.length > 1 ? Math.max(ganador.conf, CONFIANZA_MINIMA) : (unanime ? ganador.conf : 0);
+    }
+    return { c: ganador.c, conf };
   });
+}
+
+// Busca una tarjeta registrada a 2 caracteres o menos de la lectura (votada o de cualquier foto).
+// Si distintas lecturas apuntan a tarjetas distintas, no se adivina: devuelve null.
+function _registradaDe(lecturas, votada) {
+  const textos = new Set([votada, ...lecturas.map(l => l.digitos)]
+    .map(l => l.map(d => d.c).join(''))
+    .filter(t => Math.abs(t.length - LARGO_CODIGO) <= 2));
+  const hallazgos = [...textos].map(t => tarjetaParecida(t, 2)).filter(Boolean);
+  if (!hallazgos.length || new Set(hallazgos.map(h => h.tarjeta.id)).size > 1) return null;
+  return hallazgos.sort((a, b) => a.dist - b.dist)[0];
 }
 
 function _crearDialogo() {
@@ -123,7 +231,8 @@ function _crearDialogo() {
     <h2 style="margin-top:0" data-r="titulo"></h2>
     <div class="visor" data-r="visor">
       <video playsinline muted autoplay data-r="video"></video>
-      <div class="guia"></div>
+      <div class="guia" data-r="guia"></div>
+      <div class="pista" data-r="pista" hidden></div>
     </div>
     <div class="fila" data-r="controles">
       <button data-r="leer">📷 Leer número</button>
@@ -147,13 +256,17 @@ function _crearDialogo() {
   return dlg;
 }
 
-function abrirLectorCodigo({ titulo = 'Código de la tarjeta' } = {}) {
+function abrirLectorCodigo({ titulo = 'Código de la tarjeta', confirmarRegistrada = false } = {}) {
   const dlg = _crearDialogo();
   const r = (n) => dlg.querySelector(`[data-r="${n}"]`);
   const estado = (t) => r('estado').textContent = t;
   r('titulo').textContent = titulo;
 
-  let stream = null, track = null, timerBarras = null, linternaOn = false, ocupado = false;
+  let stream = null, track = null, timerBarras = null, linternaOn = false, ocupado = false, resultado = null;
+  const lienzoAnalisis = document.createElement('canvas');
+  // Lectura automática: cuando el número queda centrado y quieto unos instantes se lee solo.
+  const CUADROS_ESTABLES = 3, INTENTOS_AUTO = 3;
+  let timerEncuadre = null, ultimaCaja = null, estables = 0, intentosAuto = 0, autoActivo = true, pausaHasta = 0;
 
   // ---------- Casillas ----------
   function casillas() { return [...r('casillas').querySelectorAll('input')]; }
@@ -177,6 +290,7 @@ function abrirLectorCodigo({ titulo = 'Código de la tarjeta' } = {}) {
   r('casillas').addEventListener('input', (e) => {
     const i = e.target, todas = casillas(), pos = todas.indexOf(i);
     const digitos = normalizarCodigo(i.value);
+    if (autoActivo) detenerAuto(); // la persona está escribiendo: que la cámara no le pise las casillas
     i.classList.remove('duda');
     if (digitos.length > 1) { // pegado o autocompletado: repartir en las siguientes
       let p = pos;
@@ -234,8 +348,38 @@ function abrirLectorCodigo({ titulo = 'Código de la tarjeta' } = {}) {
     // Con zoom se puede tener la tarjeta más lejos, donde la cámara sí enfoca.
     if (cap.zoom) { try { await track.applyConstraints({ advanced: [{ zoom: Math.min(cap.zoom.max, 2) }] }); } catch {} }
     if (cap.torch) r('linterna').hidden = false;
-    estado('Aleja la tarjeta hasta que el número se vea NÍTIDO (unos 15–20 cm), ponlo dentro del recuadro y presiona “Leer número”.');
+    estado('Aleja la tarjeta hasta que el número se vea NÍTIDO (unos 15–20 cm) y ponlo dentro del recuadro: se lee solo al quedar centrado (o presiona “Leer número”).');
     iniciarBarras();
+    iniciarEncuadre();
+  }
+
+  // Revisa varias veces por segundo si el número está centrado; al quedar quieto unos cuadros, lo lee.
+  function iniciarEncuadre() {
+    timerEncuadre = setInterval(() => {
+      const video = r('video');
+      if (!autoActivo || ocupado || video.readyState < 2 || !video.videoWidth) return;
+      let a;
+      try { a = _analizarEncuadre(video, lienzoAnalisis); } catch { return; }
+      r('guia').classList.toggle('lista', a.ok);
+      r('pista').hidden = false;
+      r('pista').textContent = a.pista;
+      const quieta = a.ok && ultimaCaja &&
+        ['l', 'r', 't', 'b'].every(k => Math.abs(a.caja[k] - ultimaCaja[k]) < 0.04);
+      estables = a.ok ? (quieta ? estables + 1 : 1) : 0;
+      ultimaCaja = a.ok ? a.caja : null;
+      if (estables >= CUADROS_ESTABLES && Date.now() >= pausaHasta) {
+        estables = 0;
+        intentosAuto++;
+        leer(true);
+      }
+    }, 250);
+  }
+
+  function detenerAuto(motivo) {
+    autoActivo = false;
+    r('guia').classList.remove('lista');
+    r('pista').hidden = !motivo;
+    r('pista').textContent = motivo || '';
   }
 
   // Si la tarjeta trae código de barras o QR, se lee solo (Chrome Android lo soporta sin descargar nada).
@@ -254,6 +398,7 @@ function abrirLectorCodigo({ titulo = 'Código de la tarjeta' } = {}) {
         const cod = res.map(b => normalizarCodigo(b.rawValue)).find(Boolean);
         if (cod) {
           clearInterval(timerBarras);
+          detenerAuto('Leído ✔');
           ponerDigitos(cod.split('').map(c => ({ c, conf: 100 })));
           navigator.vibrate?.(120);
           estado('Leído del código de barras / QR ✔. Revisa y presiona “Usar código”.');
@@ -280,28 +425,60 @@ function abrirLectorCodigo({ titulo = 'Código de la tarjeta' } = {}) {
     try { await track.applyConstraints({ advanced: [{ torch: linternaOn }] }); } catch { linternaOn = false; }
   };
 
-  r('leer').onclick = async () => {
+  r('leer').onclick = () => leer(false);
+
+  // Antes de cada foto extra: en modo automático espera (hasta ~2 s) a que el número siga centrado;
+  // si no vuelve, se queda con las fotos que ya tiene. Con el botón solo deja pasar un instante.
+  async function esperarEncuadre(auto) {
+    const pausa = (ms) => new Promise(ok => setTimeout(ok, ms));
+    if (!auto) { await pausa(150); return true; }
+    for (let k = 0; k < 13; k++) {
+      if (!dlg.open) return false;
+      let a;
+      try { a = _analizarEncuadre(r('video'), lienzoAnalisis); } catch { return false; }
+      r('guia').classList.toggle('lista', a.ok);
+      r('pista').textContent = a.ok ? 'Leyendo… no la muevas' : a.pista;
+      if (a.ok) return true;
+      await pausa(150);
+    }
+    return false;
+  }
+
+  async function leer(auto) {
     if (ocupado) return;
     const video = r('video');
     if (!video.videoWidth) { estado('La cámara aún no está lista.'); return; }
     ocupado = true;
     r('leer').disabled = true;
     r('sugerencia').hidden = true;
+    if (auto) { navigator.vibrate?.(40); r('pista').textContent = 'Leyendo…'; }
+    let perfecta = false, reconocida = null;
     try {
-      const imagenes = _variantesGuia(video); // se toma la foto antes de que la tarjeta se mueva
+      const primera = _variantesGuia(video); // se toma la primera foto antes de que la tarjeta se mueva
       const ocr = await _obtenerOCR(estado);
-      estado('Leyendo número…');
-      // Se prueba cada variante y gana la de largo más cercano al esperado y mayor confianza.
+      // Se toman varias fotos (cada una con sus desenfoques) y se vota entre todas.
+      // Se para antes si la lectura ya es segura en todas sus casillas o si coincide con una tarjeta registrada.
       const lecturas = [];
-      for (const img of imagenes) {
-        const { data } = await ocr.recognize(img);
-        const digitos = _digitosDeResultado(data);
-        const conf = digitos.reduce((s, d) => s + d.conf, 0) / (digitos.length || 1);
-        lecturas.push({ digitos, puntos: -Math.abs(digitos.length - LARGO_CODIGO) * 100 + conf });
+      let digitos = [];
+      for (let foto = 0; foto < FOTOS_MAX; foto++) {
+        if (foto > 0 && !(await esperarEncuadre(auto))) break;
+        estado(`Leyendo número… foto ${foto + 1}${foto + 1 > FOTOS_MIN ? ' (no muevas la tarjeta)' : ''}`);
+        for (const img of foto ? _variantesGuia(video) : primera) {
+          const { data } = await ocr.recognize(img);
+          const ds = _fijarPrefijo(_digitosDeResultado(data));
+          const conf = ds.reduce((s, d) => s + d.conf, 0) / (ds.length || 1);
+          lecturas.push({ digitos: ds, foto, puntos: -Math.abs(ds.length - LARGO_CODIGO) * 100 + conf });
+        }
+        // Si ninguna lectura tiene 14, se usa la de largo más cercano y mayor confianza.
+        digitos = _votar(lecturas) || [...lecturas].sort((a, b) => b.puntos - a.puntos)[0].digitos;
+        if (confirmarRegistrada && (reconocida = _registradaDe(lecturas, digitos))) break;
+        if (foto + 1 >= FOTOS_MIN && digitos.length === LARGO_CODIGO && !digitos.some(d => d.conf < CONFIANZA_MINIMA)) break;
       }
-      lecturas.sort((a, b) => b.puntos - a.puntos);
-      const digitos = _votar(lecturas.map(l => l.digitos)) || lecturas[0].digitos;
-      if (!digitos.length) {
+      if (reconocida) {
+        ponerDigitos(reconocida.codigo.split('').map(c => ({ c, conf: 100 })));
+        navigator.vibrate?.([80, 60, 80]);
+        estado(`Tarjeta reconocida: ${reconocida.tarjeta.nombre} ✔`);
+      } else if (!digitos.length) {
         estado('No se encontró el número. Aleja un poco la tarjeta hasta que se vea nítida, usa la linterna, o escríbelo en las casillas.');
       } else {
         ponerDigitos(digitos);
@@ -314,6 +491,7 @@ function abrirLectorCodigo({ titulo = 'Código de la tarjeta' } = {}) {
         // ¿Se parece a una tarjeta ya registrada? Se busca con todas las lecturas.
         const parecida = lecturas.map(l => tarjetaParecida(l.digitos.map(d => d.c).join(''))).filter(Boolean).sort((a, b) => a.dist - b.dist)[0];
         if (parecida) mostrarSugerencia(parecida);
+        perfecta = digitos.length === LARGO_CODIGO && !dudas;
       }
     } catch (e) {
       estado('Error al leer: ' + e.message);
@@ -321,17 +499,27 @@ function abrirLectorCodigo({ titulo = 'Código de la tarjeta' } = {}) {
       ocupado = false;
       r('leer').disabled = false;
     }
-  };
+    // Tarjeta registrada reconocida: se muestra un momento y se usa sola (Cancelar todavía la detiene).
+    if (reconocida) {
+      detenerAuto('Reconocida ✔');
+      setTimeout(() => { if (dlg.open) { resultado = reconocida.codigo; dlg.close(); } }, 900);
+      return;
+    }
+    // Si la lectura salió completa y segura, ya no se lee solo; si no, se reintenta (unas pocas veces).
+    if (perfecta) detenerAuto('Leído ✔');
+    else if (autoActivo && intentosAuto >= INTENTOS_AUTO) detenerAuto('Revisa las casillas o presiona “Leer número”');
+    else { pausaHasta = Date.now() + 1500; ultimaCaja = null; estables = 0; }
+  }
 
   // ---------- Cierre ----------
   function apagar() {
     clearInterval(timerBarras);
+    clearInterval(timerEncuadre);
     stream?.getTracks().forEach(t => t.stop());
     dlg.remove();
   }
 
   return new Promise((resolve) => {
-    let resultado = null;
     r('cancelar').onclick = () => dlg.close();
     r('usar').onclick = () => {
       const vacias = casillas().filter(i => !i.value);
